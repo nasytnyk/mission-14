@@ -135,11 +135,11 @@ function isPlaceholder(img){
     return n > 512;   // більше половини пікселів рівно (204,204,204) — це заглушка, не знімок
   } catch(e) { return false; }
 }
-// Найчіткіші знімки — Google (Map Tiles API). Лише на близькому масштабі (від 15),
+// Найчіткіші знімки — Google (Map Tiles API). Лише на близькому масштабі (від 18),
 // щоб не витрачати запити; на оглядових масштабах і якщо Google недоступний — видно Esri.
 // Ключ публічний за задумом: у Cloud Console він обмежений сайтом nasytnyk.github.io і лише Map Tiles API.
 const GKEY = 'AIzaSyAe6cv4XbD07ECmHQpUqsrQeNy8h7vf-W4';
-const google = L.tileLayer('', { minZoom:15, maxZoom:22, maxNativeZoom:20, zIndex:2,
+const google = L.tileLayer('', { minZoom:18, maxZoom:22, maxNativeZoom:20, zIndex:2,
   attribution:'Знімки © Google' });
 google.on('tileerror', e => { e.tile.style.visibility = 'hidden'; });
 (async () => {
