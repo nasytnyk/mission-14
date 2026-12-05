@@ -315,14 +315,14 @@ async function loadPlots(){
   $('plotSel').value = plotId || '';
   drawPlots(); stats();
 }
-async function openPlot(id){
+async function openPlot(id, keepView){
   plotId = id || null; $('plotSel').value = plotId || ''; renderMode();
   const pp = plots.find(x => x.id === plotId);
   history.replaceState(null, '', BASE + (pp ? encodeURIComponent(pp.name) : '') + location.hash);
   trees = []; drawTrees(); refreshNav();
   const p = plots.find(x => x.id===plotId);
   document.title = p ? p.name + ' — Місія 14' : 'Місія 14';
-  if (!p) { if (id) msg('Ділянку не знайдено.'); map.fitBounds(UA_VIEW); return; }
+  if (!p) { if (id) msg('Ділянку не знайдено.'); if (!keepView) map.fitBounds(UA_VIEW); return; }
   map.fitBounds(p.boundary, { maxZoom:19 });
   msg('Завантажую мітки…');
   let rows = [], from = 0;
@@ -439,7 +439,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keyup', e => { if (e.code === 'Space') setPan(false); });
 window.addEventListener('blur', () => setPan(false));
 function startDraft(d){
-  if (plotId) openPlot('');
+  if (plotId) openPlot('', true);   // закрити ділянку, але лишити карту там, де вона є
   d = d || {};
   editingId = d.editingId && plots.some(p => p.id === d.editingId) ? d.editingId : null;
   draft = d.pts || []; locked = !!d.locked && draft.length > 2; draftSpacing = d.spacing || 0;
