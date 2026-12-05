@@ -33,7 +33,10 @@
   .sl input[type=range] { width:100%; margin:4px 0 2px; accent-color:var(--g); }
   .sld { font-size:12px; color:var(--mut); line-height:1.35; }
   #panel { max-height:calc(100vh - 20px); overflow-y:auto; }
-  #map.drawing, #map.drawing .leaflet-interactive { cursor:crosshair; }
+  body:not(.locked) .lockedOnly, body.locked .unlockedOnly { display:none !important; }
+  #map.drawing:not(.locked), #map.drawing:not(.locked) .leaflet-interactive { cursor:crosshair; }
+  #map.locked .leaflet-interactive { cursor:move; }
+  .leaflet-control-layers { font:13px system-ui; }
   #map.drawing.panning, #map.drawing.panning * { cursor:grab !important; }
   #map.drawing.panning.leaflet-dragging, #map.drawing.panning.leaflet-dragging * { cursor:grabbing !important; }
   .vtx { width:14px; height:14px; box-sizing:border-box; border-radius:50%; background:#ffd54a; border:2px solid #fff;
@@ -65,16 +68,16 @@
       <div class="row noDraft"><button class="pri" id="newBtn">➕ Нова ділянка</button>
         <button id="deleteBtn">🗑 Видалити ділянку</button></div>
       <div class="draftOnly">
-        <div class="stat">Клік — нова точка межі (вбудовується між найближчими). Тягніть точку, щоб пересунути; правий клік — видалити. Пробіл + тягнути — рухати карту.</div>
+        <div class="unlockedOnly">
+          <div class="stat">Клік — нова точка межі (вбудовується між найближчими). Тягніть точку, щоб пересунути; правий клік — видалити. Пробіл + тягнути — рухати карту.</div>
+          <div class="row"><button class="pri" id="lockBtn">📌 Записати межу</button></div>
+        </div>
+        <div class="lockedOnly">
+          <div class="row"><button id="unlockBtn">✏️ Змінити межу</button></div>
         <div class="sl">
           <div class="slh"><b>Відстань між деревами</b><span id="rMinV"></span></div>
-          <input id="rMin" type="range" min="0.75" max="6" step="0.25" value="2">
+          <input id="rMin" type="range" min="0.75" max="6" step="0.25" value="1.5">
           <div class="sld" id="rMinD"></div>
-        </div>
-        <div class="sl">
-          <div class="slh"><b>Неоднорідність (куртини й прогалини)</b><span id="rVarV"></span></div>
-          <input id="rVar" type="range" min="0" max="1" step="0.05" value="0.3">
-          <div class="sld" id="rVarD"></div>
         </div>
         <div class="sl">
           <div class="slh"><b>Відступ від межі</b><span id="marginV"></span></div>
@@ -83,6 +86,8 @@
         </div>
         <div class="sld" id="estimate" style="color:var(--fg)"></div>
         <div class="row"><button id="genBtn">🌱 Згенерувати мітки</button><button class="pri" id="publishBtn">☁ Опублікувати</button></div>
+        <div class="stat" id="dragHint" hidden>Мітку можна підсунути мишкою в межах кола (третина відстані), щоб обійти пень, камінь чи яму. Сусідні мітки при цьому не зійдуться.</div>
+        </div>
       </div>
     </div>
 
@@ -101,6 +106,8 @@ let plots = [];        // [{id,name,boundary,count}]
 let plotId = null;     // відкрита ділянка (null = огляд України)
 let trees = [];        // мітки відкритої ділянки / чернетки: {id,lat,lng}
 let draft = null;      // null або масив вершин [[lat,lng],...] у режимі малювання
+let locked = false;    // межу записано: точки межі вже не редагуються, можна генерувати й рухати мітки
+let draftSpacing = 0;  // відстань, з якою згенеровано мітки чернетки (м)
 let editKey = null;
 try { editKey = localStorage.getItem('mission14.editKey'); } catch(e){}
 const msg = s => { $('msg').textContent = s || ''; };
@@ -108,10 +115,22 @@ const msg = s => { $('msg').textContent = s || ''; };
 // ---------- map ----------
 const map = L.map('map', { preferCanvas:true, maxZoom:22, zoomControl:false }).fitBounds(UA_VIEW);
 L.control.zoom({ position:'bottomright' }).addTo(map);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom:22, maxNativeZoom:19, attribution:'Tiles © Esri' }).addTo(map);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom:22, maxNativeZoom:19 }).addTo(map);   // підписи міст і кордони — щоб орієнтуватися на огляді
+// Підложки. maxNativeZoom — останній рівень, який провайдер реально має; далі Leaflet просто збільшує
+// його (розмито), замість порожніх білих плиток.
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+const BASES = {
+  'Супутник Esri (найчіткіший)': L.tileLayer(ESRI+'World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:19, attribution:'Tiles © Esri' }),
+  'Супутник Esri (без білих плиток, розмито з z17)': L.tileLayer(ESRI+'World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:17, attribution:'Tiles © Esri' }),
+  'OpenStreetMap (схема)': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:22, maxNativeZoom:19, attribution:'© OpenStreetMap' }),
+  'Топографічна (OpenTopoMap)': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom:22, maxNativeZoom:17, attribution:'© OpenStreetMap, SRTM | © OpenTopoMap' }),
+  'Топографічна Esri': L.tileLayer(ESRI+'World_Topo_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:19, attribution:'Tiles © Esri' }),
+};
+const LABELS = L.tileLayer(ESRI+'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:19 });
+let baseName = null; try { baseName = localStorage.getItem('mission14.base'); } catch(e){}
+(BASES[baseName] || Object.values(BASES)[0]).addTo(map);
+LABELS.addTo(map);   // підписи міст і кордони — щоб орієнтуватися на огляді
+L.control.layers(BASES, { 'Підписи й кордони': LABELS }, { position:'topright' }).addTo(map);
+map.on('baselayerchange', e => { try { localStorage.setItem('mission14.base', e.name); } catch(err){} });
 const svgR = L.svg().addTo(map);
 (function addHatch(){
   const svg = svgR._container, defs = document.createElementNS('http://www.w3.org/2000/svg','defs');
@@ -144,11 +163,38 @@ function togglePins(){   // маркери видно здалеку; зблиз
 }
 function drawTrees(){
   treeLayer.clearLayers();
-  for (const t of trees)
-    L.circleMarker([t.lat,t.lng], { radius:6, color:'#fff', weight:1.5, fillColor:'#2ecc40', fillOpacity:.95 })
+  const movable = !!(draft && locked);
+  for (const t of trees){
+    const m = L.circleMarker([t.lat,t.lng], { radius:6, color:'#fff', weight:1.5, fillColor:'#2ecc40', fillOpacity:.95 })
       .bindTooltip('№'+t.id).addTo(treeLayer);
+    if (movable) m.on('mousedown', e => startTreeDrag(e, t, m));
+  }
+  $('dragHint').hidden = !(movable && trees.length);
   drawLabels(); stats();
 }
+
+// Перетягування мітки: не далі за maxShift від початкової позиції.
+// maxShift = третина відстані між деревами, тож дві сусідні мітки, навіть зсунуті назустріч,
+// лишаться щонайменше на третину відстані одна від одної.
+let treeDrag = null;
+function startTreeDrag(e, t, m){
+  L.DomEvent.stop(e); map.dragging.disable(); m.closeTooltip();
+  const maxShift = draftSpacing / 3;
+  const ring = L.circle([t.olat, t.olng], { radius:maxShift, color:'#fff', weight:1, dashArray:'3 3', fill:false, interactive:false }).addTo(map);
+  treeDrag = { t, m, ring, maxShift, P: projector([t.olat, t.olng]) };
+}
+map.on('mousemove', e => {
+  if (!treeDrag) return;
+  const { t, m, maxShift, P } = treeDrag;
+  let [x, y] = P.to([e.latlng.lat, e.latlng.lng]); const d = Math.hypot(x, y);
+  if (d > maxShift) { x *= maxShift/d; y *= maxShift/d; }
+  [t.lat, t.lng] = P.from([x, y]); m.setLatLng([t.lat, t.lng]);
+});
+function endTreeDrag(){
+  if (!treeDrag) return;
+  map.removeLayer(treeDrag.ring); treeDrag = null; renderMode(); saveDraft(); drawLabels();
+}
+map.on('mouseup', endTreeDrag); document.addEventListener('mouseup', endTreeDrag);
 function drawLabels(){
   labelLayer.clearLayers();
   if (map.getZoom() < 19) return;
@@ -210,52 +256,31 @@ function bearing(a,b){
     x=Math.cos(a[0]*r)*Math.sin(b[0]*r)-Math.sin(a[0]*r)*Math.cos(b[0]*r)*Math.cos((b[1]-a[1])*r);
   return (Math.atan2(y,x)/r+360)%360;
 }
-function makeNoise(scale){   // плавний шум: густіші й рідші зони, як у природі
-  const seed = Math.random()*1e4, h = (i,j) => { const s = Math.sin(i*127.1+j*311.7+seed)*43758.5453; return s-Math.floor(s); };
-  const sm = t => t*t*(3-2*t);
-  return (x,y) => { x/=scale; y/=scale; const i=Math.floor(x), j=Math.floor(y), fx=sm(x-i), fy=sm(y-j);
-    const a=h(i,j), b=h(i+1,j), c=h(i,j+1), d=h(i+1,j+1);
-    return a+(b-a)*fx+(c-a)*fy+(a-b-c+d)*fx*fy; };
-}
-// Poisson-disk (Bridson) зі змінним радіусом: природний розподіл без скупчень і дірок
-function poisson(pts, rMin, rVar, margin){
-  const xs=pts.map(p=>p[0]), ys=pts.map(p=>p[1]);
-  const x0=Math.min(...xs), y0=Math.min(...ys), W=Math.max(...xs)-x0, H=Math.max(...ys)-y0;
-  const rMax = rMin + rVar, cell = rMin/Math.SQRT2, gw=Math.ceil(W/cell)+1, gh=Math.ceil(H/cell)+1;
-  if (gw*gh > 2.5e7) throw new Error('Ділянка завелика для браузера при такій відстані.');
-  const grid = new Int32Array(gw*gh).fill(-1), out = [], rad = [], active = [];
-  const noise = makeNoise(25), rAt = (x,y) => rMin + rVar*noise(x,y);
-  const ok = (x,y,r) => {
-    if (!inPoly([x,y],pts) || distToEdge([x,y],pts) < margin) return false;
-    const gx=Math.floor((x-x0)/cell), gy=Math.floor((y-y0)/cell), s=Math.ceil(rMax/cell);
-    for (let j=Math.max(0,gy-s); j<=Math.min(gh-1,gy+s); j++)
-      for (let i=Math.max(0,gx-s); i<=Math.min(gw-1,gx+s); i++){
-        const k = grid[j*gw+i]; if (k<0) continue;
-        const need = Math.max(r, rad[k]);
-        if ((out[k][0]-x)**2 + (out[k][1]-y)**2 < need*need) return false;
-      }
-    return true;
-  };
-  const add = (x,y,r) => { out.push([x,y]); rad.push(r); active.push(out.length-1);
-    grid[Math.floor((y-y0)/cell)*gw + Math.floor((x-x0)/cell)] = out.length-1; };
-  for (let tries=0, seeds=0; tries<5000 && seeds<20; tries++){
-    const x=x0+Math.random()*W, y=y0+Math.random()*H, r=rAt(x,y);
-    if (ok(x,y,r)) { add(x,y,r); seeds++; }
+// «Цегляна кладка»: ряди через r·√3/2, кожен наступний зсунутий на пів кроку.
+// Тоді кожне дерево рівно на відстані r від шести сусідів (трикутна сітка) — найщільніше
+// пакування при заданій мінімальній відстані. Ряди йдуть паралельно найдовшій стороні межі.
+function brickGrid(pts, r, margin){
+  let ang = 0, best = 0;
+  for (let i = 0; i < pts.length; i++){
+    const a = pts[i], b = pts[(i+1) % pts.length], len = Math.hypot(b[0]-a[0], b[1]-a[1]);
+    if (len > best) { best = len; ang = Math.atan2(b[1]-a[1], b[0]-a[0]); }
   }
-  while (active.length){
-    const ai = Math.floor(Math.random()*active.length), [px,py] = out[active[ai]], r = rad[active[ai]];
-    let found = false;
-    for (let n=0; n<30; n++){
-      const a = Math.random()*2*Math.PI, d = r*(1+Math.random()), x = px+Math.cos(a)*d, y = py+Math.sin(a)*d;
-      if (x<x0||y<y0||x>x0+W||y>y0+H) continue;
-      const rr = rAt(x,y);
-      if (ok(x,y,rr)) { add(x,y,rr); found = true; break; }
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const rot   = ([x,y]) => [ x*c + y*s, -x*s + y*c ];   // у систему рядів
+  const unrot = ([x,y]) => [ x*c - y*s,  x*s + y*c ];
+  const rp = pts.map(rot), xs = rp.map(p=>p[0]), ys = rp.map(p=>p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const dy = r * Math.sqrt(3) / 2;
+  if ((x1-x0)/r * (y1-y0)/dy > 3e6) throw new Error('Ділянка завелика для браузера при такій відстані.');
+  const out = [];
+  for (let row = 0, y = y0 + margin; y <= y1; row++, y += dy){
+    const line = [];
+    for (let x = x0 + (row % 2 ? r/2 : 0); x <= x1; x += r){
+      if (inPoly([x,y], rp) && distToEdge([x,y], rp) >= margin) line.push(unrot([x,y]));
     }
-    if (!found) { active[ai] = active[active.length-1]; active.pop(); }
+    if (row % 2) line.reverse();   // нумерація «змійкою»: зручно йти ряд за рядом
+    out.push(...line);
   }
-  const band = rMin*3;   // нумерація «змійкою» по рядах
-  out.sort((a,b) => { const ra=Math.floor(a[1]/band), rb=Math.floor(b[1]/band);
-    return ra!==rb ? rb-ra : (ra%2 ? b[0]-a[0] : a[0]-b[0]); });
   return out;
 }
 
@@ -269,7 +294,7 @@ async function loadPlots(){
   const { data, error } = await sb.from('plots').select('id,name,boundary,created_at,trees(count)').order('created_at', { ascending:false });
   if (error) { msg('Помилка: '+error.message); return; }
   plots = data.map(p => ({ id:p.id, name:p.name, boundary:p.boundary, count:p.trees?.[0]?.count || 0 }));
-  $('plotSel').innerHTML = '<option value="">🇺🇦 Уся Україна</option>' +
+  $('plotSel').innerHTML = '<option value="">[Внесені ділянки]</option>' +
     plots.map(p => `<option value="${p.id}">🌳 ${esc(p.name)}</option>`).join('');
   $('plotSel').value = plotId || '';
   drawPlots(); stats();
@@ -331,10 +356,12 @@ function renderMode(){
   $('editBtn').textContent = editKey ? '🔓 Вийти' : '🔒 Редагувати';
   $('modeLbl').textContent = editKey ? 'режим редагування' : 'режим перегляду';
   $('deleteBtn').hidden = !plotId;
+  document.body.classList.toggle('locked', !!(draft && locked));
   map.getContainer().classList.toggle('drawing', !!draft);
-  // У режимі малювання карта не тягнеться мишею (лише з пробілом); на сенсорних екранах лишаємо як є
+  map.getContainer().classList.toggle('locked', !!(draft && locked));
+  // Поки малюємо межу, карта не тягнеться мишею (лише з пробілом); на сенсорних екранах лишаємо як є
   const touch = matchMedia('(pointer: coarse)').matches;
-  (draft && !touch && !spaceDown) ? map.dragging.disable() : map.dragging.enable();
+  (draft && !locked && !touch && !spaceDown) ? map.dragging.disable() : map.dragging.enable();
 }
 $('editBtn').onclick = async () => {
   if (editKey) { editKey = null; try { localStorage.removeItem('mission14.editKey'); } catch(e){} stopDraft(); renderMode(); return; }
@@ -347,13 +374,15 @@ $('editBtn').onclick = async () => {
 };
 
 // Малювання: кожен клік — нова вершина, багатокутник завжди замкнений
-function saveDraft(){ try { localStorage.setItem(DRAFT, JSON.stringify(draft)); } catch(e){} }
+// Одна чернетка на браузер: межа, чи записана вона, і згенеровані мітки (з початковими позиціями)
+function saveDraft(){ try { localStorage.setItem(DRAFT, JSON.stringify({ pts:draft, locked, spacing:draftSpacing, trees })); } catch(e){} }
 let draftPoly = null;
 const vIcon = L.divIcon({ className:'', html:'<div class="vtx"></div>', iconSize:[14,14] });
 function drawDraft(){
   draftLayer.clearLayers(); draftPoly = null; hideMenu();
   if (!draft) return;
   if (draft.length >= 2) draftPoly = L.polygon(draft, { ...hatch, interactive:false }).addTo(draftLayer);
+  if (locked) { stats(); return; }   // записана межа — без маркерів вершин
   draft.forEach((p, i) => {
     const m = L.marker(p, { icon:vIcon, draggable:true, autoPan:true }).addTo(draftLayer);
     m.on('drag', e => { draft[i] = [e.latlng.lat, e.latlng.lng]; draftPoly?.setLatLngs(draft); });
@@ -378,27 +407,39 @@ map.on('movestart zoomstart', hideMenu);
 let spaceDown = false;
 function setPan(on){
   spaceDown = on;
-  if (!draft) return;
+  if (!draft || locked) return;
   on ? map.dragging.enable() : map.dragging.disable();
   map.getContainer().classList.toggle('panning', on);
 }
 document.addEventListener('keydown', e => {
-  if (e.code !== 'Space' || !draft || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  if (e.code !== 'Space' || !draft || locked || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
   e.preventDefault(); if (!spaceDown) setPan(true);
 });
 document.addEventListener('keyup', e => { if (e.code === 'Space') setPan(false); });
 window.addEventListener('blur', () => setPan(false));
-function startDraft(points){
+function startDraft(d){
   if (plotId) openPlot('');
-  draft = points || []; trees = []; drawTrees(); drawDraft(); renderMode();
+  d = d || {};
+  draft = d.pts || []; locked = !!d.locked && draft.length > 2; draftSpacing = d.spacing || 0;
+  trees = locked && Array.isArray(d.trees) ? d.trees : [];
+  if (draftSpacing) $('rMin').value = draftSpacing;
+  renderMode(); drawTrees(); drawDraft();
   if (draft.length > 2) map.fitBounds(draft, { maxZoom:19 });
 }
 function stopDraft(){
-  draft = null; try { localStorage.removeItem(DRAFT); } catch(e){}
+  draft = null; locked = false; try { localStorage.removeItem(DRAFT); } catch(e){}
   trees = []; drawTrees(); drawDraft(); renderMode(); stats();
 }
+$('lockBtn').onclick = () => {
+  if (draft.length < 3) { alert('Поставте щонайменше 3 точки.'); return; }
+  locked = true; saveDraft(); renderMode(); drawDraft(); updateSliders();
+};
+$('unlockBtn').onclick = () => {
+  if (trees.length && !confirm('Змінити межу? Згенеровані мітки буде видалено.')) return;
+  locked = false; trees = []; drawTrees(); saveDraft(); renderMode(); drawDraft();
+};
 map.on('click', e => {
-  if (!draft || spaceDown) return;
+  if (!draft || locked || spaceDown) return;
   insertVertex([e.latlng.lat, e.latlng.lng]);
   clearTrees();   // межа змінилась — мітки треба згенерувати заново
   saveDraft(); drawDraft();
@@ -418,24 +459,28 @@ function insertVertex(p){
 }
 $('newBtn').onclick =() => startDraft([]);
 // ---------- слайдери параметрів з поясненнями ----------
-// Орієнтири: природне поновлення після порушень — десятки тисяч сіянців/га, які самозріджуються;
-// лісові культури в Україні зазвичай 3–7 тис. саджанців/га; середньовіковий ліс — ~1–2 тис./га;
-// стиглий ліс — ~300–700 дерев/га (крони великих дерев займають 4–6 м і більше).
-const pick = (v, list) => list.find(([max]) => v <= max)[1];
+// Орієнтири (наближені; для конкретної ділянки звіряйте з лісівником і чинними правилами відтворення лісів):
+// • лісові культури в Україні: зазвичай міжряддя 2,5–3 м, крок у ряду 0,5–1 м → ~3–8 тис./га;
+//   сосна на Поліссі — до 8–10 тис./га, дуб у Лісостепу — ~5–7 тис./га (з супутніми породами й чагарниками),
+//   ялина в Карпатах — ~3–4 тис./га; тополя на плантаціях — ~0,6–1,1 тис./га;
+// • далі ліс самозріджується: у 40–60 років ~1–1,5 тис./га, у стиглому сосняку ~400–700,
+//   у стиглій діброві ~200–400 дерев/га.
+// Відстань у «цегляній кладці» однакова до всіх шести сусідів; щільність = 11 547 / r² дерев/га.
+const pick = (v, list) => list.find(([max]) => v <= max + 1e-9)[1];
 const DESC = {
   rMin: v => pick(v, [
-    [1,   'Надщільно, як природний самосів після пожежі чи вітровалу. Дерева жорстко конкурують, більшість з часом загине сама (самозрідження). Дорого саджати, але ліс зімкнеться найшвидше.'],
-    [1.5, 'Дуже щільно, як густі лісові культури (сосна, береза). Крони змикаються за 3–5 років і глушать траву; пізніше бажане проріджування.'],
-    [2.5, 'Типова щільність лісових культур. Зімкнення крон за 5–8 років, природний відбір залишить найсильніші дерева. Добрий баланс ціни й результату.'],
-    [3.5, 'Помірно, як молодий ліс після природного зрідження. Кілька років доведеться боротися з травою, поки крони не зімкнуться.'],
-    [5,   'Рідко, як середньовіковий ліс. Підходить для великих саджанців або дуба з широкою кроною; між деревами довго буде відкрито.'],
-    [6,   'Як стиглий ліс чи лісопарк: кожне дерево має простір для великої крони. Ліс із нуля так виглядатиме лише через десятиліття.'] ]),
-  rVar: v => pick(v, [
-    [0.05, 'Однорідно: однакова відстань усюди. Схоже на штучний посів, але без рядів.'],
-    [0.25, 'Легка неоднорідність: розподіл виглядає природно, щільність майже рівна.'],
-    [0.5,  'Помітні куртини й зрідження, як у природному лісі, де дерева ростуть групами.'],
-    [0.75, 'Виразна мозаїка: густі гаї чергуються з рідшими місцями. Більше узлісь, тож більше видів птахів, комах і трав.'],
-    [1,    'Сильна мозаїка: у рідких місцях відстань удвічі більша, майже галявини. Найближче до дикого лісу, але менше дерев на гектар.'] ]),
+    [0.75, 'Надщільно, як суцільний самосів сосни чи берези на згарищі або вирубці. У природі з таких «щіток» за 10–15 років гине 80–90 % дерев від затінення, і лишаються найсильніші. Садити так вручну дуже дорого, а виправдано лише для дрібних сіянців сосни на бідних пісках, де частина все одно не приживеться.'],
+    [1,    'Дуже щільно, як густі культури сосни звичайної на піщаних ґрунтах Полісся, де приживлюваність низька, а засипання піском і посуха вибивають частину саджанців. Крони зімкнуться за 3–4 роки, трава під ними зникне. Без проріджування в 15–20 років дерева будуть тонкими й ламкими.'],
+    [1.25, 'Щільно: верхня межа звичайної практики для сосни (схема на кшталт 2,5 × 0,5–0,7 м) і для дуба з підгоном (липа, клен, граб висаджуються між дубами, щоб «тягнути» їх угору). Змикання за 4–5 років; добре для сухих і бідних ділянок, де випаде частина саджанців.'],
+    [1.5,  'Типова густота лісових культур в Україні. Сосна, дуб, модрина, береза: змикання крон за 5–6 років, після чого догляд від трави вже не потрібен. Добрий компроміс між кількістю саджанців і надійністю.'],
+    [1.75, 'Помірна густота культур: часто так садять ялину в Карпатах, змішані культури (дуб + сосна, сосна + береза), а також великі саджанці із закритою кореневою системою, які краще приживаються. Змикання за 6–7 років.'],
+    [2,    'Помірно рідко для культур: підходить для ялини, модрини, вільхи чорної на вологих ґрунтах, берези. Кроні треба 7–8 років на змикання, тож 2–3 роки поспіль доведеться викошувати траву, бо інакше вона заглушить саджанці.'],
+    [2.5,  'Рідкі культури: виправдано лише для великих, добре розвинених саджанців (1–2 м заввишки) клена, липи, горобини, черешні, а також для заліснення біля сіл, де потрібна прохідність. Змикання за 8–10 років; висока конкуренція з травою.'],
+    [3,    'Як молодий ліс у 30–40 років після природного зрідження, а також густа плантація швидкоростучих тополь чи верб (схема 3 × 3 м). Для звичайних порід це надто рідко: дерева виростуть гіллястими й низькими, бо їх ніщо не тягне вгору.'],
+    [3.5,  'Типово для тополевих плантацій і горіха волоського (широка крона), лісосмуг вздовж полів із тополі, акації. Для лісу «з нуля» — дуже рідко: десятиліття відкритого простору між деревами.'],
+    [4,    'Як середньовіковий сосняк чи ялинник (50–70 років), де природне зрідження вже залишило лише сильні дерева. Садити ліс із такою відстанню не варто, але це добрий орієнтир «як ліс виглядатиме з часом».'],
+    [5,    'Як стиглий сосновий або ялиновий ліс (80–120 років): високі прямі стовбури, крони стикаються на висоті. Для посадки — лише для поодиноких дерев, алей, парків.'],
+    [6,    'Як стара діброва: дуби віком 150+ років з кронами 10–15 м у поперечнику, світлий ліс з підліском. Для посадки — лише паркова чи солітерна (одиночна) посадка.'] ]),
   margin: v => pick(v, [
     [0,  'Впритул до межі. Дерева можуть вийти за ділянку, коли виростуть: ризик конфлікту із сусідами чи дорогою.'],
     [2,  'Мінімальний відступ: стежка для проходу людини.'],
@@ -443,25 +488,25 @@ const DESC = {
     [6,  'Захисна смуга від доріг, ЛЕП і полів, може слугувати протипожежним розривом.'],
     [10, 'Широка смуга під узлісся: її можна лишити траві й чагарникам, що дає природний перехід від поля до лісу.'] ]),
 };
-const UNITS = { rMin: v => v + ' м', rVar: v => Math.round(v*100) + ' %', margin: v => v + ' м' };
-function sliderParams(){ return { rMin:+$('rMin').value, rVar:+$('rVar').value, margin:+$('margin').value }; }
+const UNITS = { rMin: v => v + ' м', margin: v => v + ' м' };
+function sliderParams(){ return { rMin:+$('rMin').value, margin:+$('margin').value }; }
 function updateSliders(){
-  for (const k of ['rMin','rVar','margin']) { const v = +$(k).value; $(k+'V').textContent = UNITS[k](v); $(k+'D').textContent = DESC[k](v); }
-  // Оцінка щільності: Poisson-disk дає ≈0.7 точки на r² (r — середня відстань)
-  const { rMin, rVar } = sliderParams(), rAvg = rMin * (1 + rVar/2), perHa = 0.7 * 10000 / (rAvg*rAvg);
-  let s = `≈ ${Math.round(perHa/50)*50} дерев/га`;
-  if (draft && draft.length > 2) s += ` · на цій ділянці ≈ ${Math.round(perHa * areaM2(draft)/1e4).toLocaleString('uk')}`;
+  for (const k of ['rMin','margin']) { const v = +$(k).value; $(k+'V').textContent = UNITS[k](v); $(k+'D').textContent = DESC[k](v); }
+  const perHa = 2 / Math.sqrt(3) * 10000 / sliderParams().rMin ** 2;
+  let s = `≈ ${(Math.round(perHa/10)*10).toLocaleString('uk')} дерев/га`;
+  if (draft && draft.length > 2) s += ` · на цій ділянці ≈ ${Math.round(perHa * areaM2(draft)/1e4).toLocaleString('uk')} (менше через відступ від межі)`;
   $('estimate').textContent = s;
 }
-['rMin','rVar','margin'].forEach(k => $(k).addEventListener('input', updateSliders));
+['rMin','margin'].forEach(k => $(k).addEventListener('input', updateSliders));
 updateSliders();
 $('genBtn').onclick = () => {
-  if (draft.length < 3) { alert('Поставте щонайменше 3 точки.'); return; }
-  const { rMin, rVar:rv, margin } = sliderParams(), rVar = rMin * rv;   // неоднорідність — частка від відстані
-  const P = projector(draft[0]);
+  if (trees.length && !confirm('Згенерувати заново? Ручні зсуви міток буде втрачено.')) return;
+  const { rMin, margin } = sliderParams(), P = projector(draft[0]);
   try {
     const t0 = performance.now();
-    trees = poisson(draft.map(P.to), rMin, rVar, margin).map((p,i) => { const [lat,lng] = P.from(p); return { id:i+1, lat, lng }; });
+    trees = brickGrid(draft.map(P.to), rMin, margin).map((p,i) => {
+      const [lat,lng] = P.from(p); return { id:i+1, lat, lng, olat:lat, olng:lng }; });
+    draftSpacing = rMin; saveDraft();
     drawTrees(); msg(`Згенеровано ${trees.length} міток за ${Math.round(performance.now()-t0)} мс.`);
   } catch(e){ alert(e.message); }
 };
@@ -472,7 +517,7 @@ $('publishBtn').onclick = async () => {
   const { data:id, error } = await sb.rpc('publish_plot', { k:editKey, p_name:name, p_boundary:draft,
     p_trees: trees.map(t => [+t.lat.toFixed(7), +t.lng.toFixed(7)]) });
   if (error) { msg('Помилка: '+error.message); return; }
-  draft = null; try { localStorage.removeItem(DRAFT); } catch(e){} drawDraft(); renderMode();
+  draft = null; locked = false; try { localStorage.removeItem(DRAFT); } catch(e){} drawDraft(); renderMode();
   await loadPlots(); await openPlot(id);
   msg('Опубліковано ✔ Посилання — кнопка 🔗');
 };
@@ -534,7 +579,11 @@ function refreshNav(){
   await loadPlots();
   const want = new URLSearchParams(location.search).get('plot');
   if (want) await openPlot(want);
-  else if (editKey) { try { const d = JSON.parse(localStorage.getItem(DRAFT)); if (Array.isArray(d)) startDraft(d); } catch(e){} }
+  else if (editKey) { try {
+    let d = JSON.parse(localStorage.getItem(DRAFT));
+    if (Array.isArray(d)) d = { pts:d };   // старий формат чернетки
+    if (d?.pts) startDraft(d);
+  } catch(e){} }
 })();
 </script>
 </body>
