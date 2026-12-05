@@ -296,7 +296,12 @@ function brickGrid(pts, r, margin){
 const sb = window.supabase?.createClient('https://wqwwpynglhjngtbenwvk.supabase.co',
   'sb_publishable_PXjkBTbJr1DivJPNCP_ZGQ_wySr2pnj',   // публічний ключ: дає лише читання
   { auth:{ persistSession:false } });
-const plotUrl = id => location.origin + location.pathname + (id ? '?plot=' + id : '');
+// Адреса ділянки — її назва відразу після кореня сайту: /mission-14/голоби-2
+// (GitHub Pages таких сторінок не має, тож 404.html перенаправляє сюди з ?p=<назва>).
+const BASE = location.pathname.replace(/[^/]*$/, '');
+const plotUrl = id => { const p = plots.find(x => x.id === id); return location.origin + BASE + (p ? p.name : ''); };
+const NAME_OK = /^[^\s/?#%\\]{1,80}$/;
+const findByName = n => plots.find(p => p.name.toLowerCase() === String(n).toLowerCase());
 
 async function loadPlots(){
   const { data, error } = await sb.from('plots').select('id,name,boundary,created_at,trees(count)').order('created_at', { ascending:false });
@@ -309,7 +314,8 @@ async function loadPlots(){
 }
 async function openPlot(id){
   plotId = id || null; $('plotSel').value = plotId || '';
-  history.replaceState(null, '', plotUrl(plotId));
+  const pp = plots.find(x => x.id === plotId);
+  history.replaceState(null, '', BASE + (pp ? encodeURIComponent(pp.name) : '') + location.hash);
   trees = []; drawTrees(); refreshNav();
   const p = plots.find(x => x.id===plotId);
   document.title = p ? p.name + ' — Mission 14' : 'Mission 14';
@@ -543,7 +549,13 @@ $('clearTreesBtn').onclick = () => {
 };
 $('publishBtn').onclick = async () => {
   if (!trees.length) { alert('Спершу розмістіть мітки.'); return; }
-  const name = (prompt('Назва ділянки:') || '').trim(); if (!name) return;
+  let name = '', hint = 'Назва ділянки (стане адресою: …/mission-14/назва).\nБез пробілів; можна кирилицю, цифри, дефіс. Напр.: голоби-2';
+  for (;;) {
+    name = (prompt(hint, name) || '').trim(); if (!name) return;
+    if (!NAME_OK.test(name)) { hint = '❌ Без пробілів і символів / ? # % \\ (до 80 знаків). Напр.: голоби-2'; name = name.replace(/[\s/?#%\\]+/g, '-'); continue; }
+    if (findByName(name)) { hint = `❌ «${name}» вже існує. Оберіть іншу назву:`; continue; }
+    break;
+  }
   msg('Публікую…');
   const { data:id, error } = await sb.rpc('publish_plot', { k:editKey, p_name:name, p_boundary:draft,
     p_trees: trees.map(t => [+t.lat.toFixed(7), +t.lng.toFixed(7)]) });
@@ -608,7 +620,10 @@ function refreshNav(){
     editKey = null; try { localStorage.removeItem('mission14.editKey'); } catch(e){} renderMode();
   }
   await loadPlots();
-  const want = new URLSearchParams(location.search).get('plot');
+  const q = new URLSearchParams(location.search);
+  const byName = q.get('p') && findByName(q.get('p'));
+  const want = byName ? byName.id : q.get('plot');   // ?plot=<uuid> — старі посилання теж працюють
+  if (q.get('p') && !byName) { msg(`Ділянку «${q.get('p')}» не знайдено.`); history.replaceState(null, '', BASE); }
   if (want) await openPlot(want);
   else if (editKey) { try {
     let d = JSON.parse(localStorage.getItem(DRAFT));
