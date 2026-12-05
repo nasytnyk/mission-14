@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Mission 14</title>
+<title>Місія 14</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js"></script>
@@ -53,7 +53,7 @@
 <body>
 <div id="map"></div>
 <div id="panel">
-  <h1>🌳 Mission 14 <button id="collapse">–</button></h1>
+  <h1>🌳 Місія 14 <button id="collapse">–</button></h1>
   <div class="body">
     <div class="row"><select id="plotSel"></select><button id="linkBtn" title="Скопіювати посилання на ділянку">🔗</button></div>
     <form class="row" id="gotoForm"><input id="gotoInp" placeholder="Перейти до: 50.4501, 30.5234" style="flex:1;min-width:0;font:inherit;padding:4px">
@@ -64,8 +64,10 @@
     <div id="nav" class="stat"></div>
 
     <div class="sec editOnly">
-      <div class="row noDraft"><button class="pri" id="newBtn">➕ Нова ділянка</button>
+      <div class="row noDraft"><button class="pri" id="newBtn">➕ Нова ділянка</button></div>
+      <div class="row noDraft" id="plotActions"><button id="editPlotBtn">✏️ Редагувати ділянку</button>
         <button id="deleteBtn">🗑 Видалити ділянку</button></div>
+      <div class="stat draftOnly" id="editingLbl"></div>
       <div class="draftOnly">
         <div class="unlockedOnly">
           <div class="stat">Клік — нова точка межі (вбудовується між найближчими). Тягніть точку, щоб пересунути; правий клік — видалити. Пробіл + тягнути — рухати карту.</div>
@@ -108,6 +110,7 @@ let plotId = null;     // відкрита ділянка (null = огляд У�
 let trees = [];        // мітки відкритої ділянки / чернетки: {id,lat,lng}
 let draft = null;      // null або масив вершин [[lat,lng],...] у режимі малювання
 let locked = false;    // межу записано: точки межі вже не редагуються, можна генерувати й рухати мітки
+let editingId = null;  // id опублікованої ділянки, яку редагуємо (null = нова ділянка)
 let draftSpacing = 0;  // відстань, з якою згенеровано мітки чернетки (м)
 let editKey = null;
 try { editKey = localStorage.getItem('mission14.editKey'); } catch(e){}
@@ -318,7 +321,7 @@ async function openPlot(id){
   history.replaceState(null, '', BASE + (pp ? encodeURIComponent(pp.name) : '') + location.hash);
   trees = []; drawTrees(); refreshNav();
   const p = plots.find(x => x.id===plotId);
-  document.title = p ? p.name + ' — Mission 14' : 'Mission 14';
+  document.title = p ? p.name + ' — Місія 14' : 'Місія 14';
   if (!p) { if (id) msg('Ділянку не знайдено.'); map.fitBounds(UA_VIEW); return; }
   map.fitBounds(p.boundary, { maxZoom:19 });
   msg('Завантажую мітки…');
@@ -369,7 +372,10 @@ function renderMode(){
   document.body.classList.toggle('drafting', !!draft);
   $('editBtn').textContent = editKey ? '🔓 Вийти' : '🔒 Редагувати';
   $('modeLbl').textContent = editKey ? 'режим редагування' : 'режим перегляду';
-  $('deleteBtn').hidden = !plotId;
+  $('plotActions').hidden = !plotId;
+  const ep = editingId && plots.find(x => x.id === editingId);
+  $('editingLbl').textContent = ep ? `Редагування ділянки «${ep.name}»` : 'Нова ділянка';
+  $('publishBtn').textContent = editingId ? '☁ Зберегти зміни' : '☁ Опублікувати';
   document.body.classList.toggle('locked', !!(draft && locked));
   map.getContainer().classList.toggle('drawing', !!draft);
   map.getContainer().classList.toggle('locked', !!(draft && locked));
@@ -390,7 +396,7 @@ $('editBtn').onclick = async () => {
 
 // Малювання: кожен клік — нова вершина, багатокутник завжди замкнений
 // Одна чернетка на браузер: межа, чи записана вона, і згенеровані мітки (з початковими позиціями)
-function saveDraft(){ try { localStorage.setItem(DRAFT, JSON.stringify({ pts:draft, locked, spacing:draftSpacing, trees })); } catch(e){} }
+function saveDraft(){ try { localStorage.setItem(DRAFT, JSON.stringify({ pts:draft, locked, spacing:draftSpacing, trees, editingId })); } catch(e){} }
 let draftPoly = null;
 const vIcon = L.divIcon({ className:'', html:'<div class="vtx"></div>', iconSize:[14,14] });
 function drawDraft(){
@@ -435,6 +441,7 @@ window.addEventListener('blur', () => setPan(false));
 function startDraft(d){
   if (plotId) openPlot('');
   d = d || {};
+  editingId = d.editingId && plots.some(p => p.id === d.editingId) ? d.editingId : null;
   draft = d.pts || []; locked = !!d.locked && draft.length > 2; draftSpacing = d.spacing || 0;
   trees = locked && Array.isArray(d.trees) ? d.trees : [];
   if (draftSpacing) $('rMin').value = draftSpacing;
@@ -442,7 +449,7 @@ function startDraft(d){
   if (draft.length > 2) map.fitBounds(draft, { maxZoom:19 });
 }
 function stopDraft(){
-  draft = null; locked = false; try { localStorage.removeItem(DRAFT); } catch(e){}
+  draft = null; locked = false; editingId = null; try { localStorage.removeItem(DRAFT); } catch(e){}
   trees = []; drawTrees(); drawDraft(); renderMode(); stats();
 }
 $('lockBtn').onclick = () => {
@@ -549,20 +556,40 @@ $('clearTreesBtn').onclick = () => {
 };
 $('publishBtn').onclick = async () => {
   if (!trees.length) { alert('Спершу розмістіть мітки.'); return; }
-  let name = '', hint = 'Назва ділянки (стане адресою: …/mission-14/назва).\nБез пробілів; можна кирилицю, цифри, дефіс. Напр.: голоби-2';
+  const old = editingId && plots.find(p => p.id === editingId);
+  let name = old ? old.name : '', hint = 'Назва ділянки (стане адресою: …/mission-14/назва).\nБез пробілів; можна кирилицю, цифри, дефіс. Напр.: голоби-2';
   for (;;) {
     name = (prompt(hint, name) || '').trim(); if (!name) return;
     if (!NAME_OK.test(name)) { hint = '❌ Без пробілів і символів / ? # % \\ (до 80 знаків). Напр.: голоби-2'; name = name.replace(/[\s/?#%\\]+/g, '-'); continue; }
-    if (findByName(name)) { hint = `❌ «${name}» вже існує. Оберіть іншу назву:`; continue; }
+    const dup = findByName(name);
+    if (dup && dup.id !== editingId) { hint = `❌ «${name}» вже існує. Оберіть іншу назву:`; continue; }
     break;
   }
-  msg('Публікую…');
-  const { data:id, error } = await sb.rpc('publish_plot', { k:editKey, p_name:name, p_boundary:draft,
-    p_trees: trees.map(t => [+t.lat.toFixed(7), +t.lng.toFixed(7)]) });
+  if (old && old.name !== name && !confirm(`Нова назва змінить адресу ділянки. Старі посилання на «${old.name}» перестануть працювати. Продовжити?`)) return;
+  msg(old ? 'Зберігаю…' : 'Публікую…');
+  const payload = { k:editKey, p_name:name, p_boundary:draft, p_trees: trees.map(t => [+t.lat.toFixed(7), +t.lng.toFixed(7)]) };
+  const { data, error } = old ? await sb.rpc('update_plot', { ...payload, p_id:old.id }) : await sb.rpc('publish_plot', payload);
   if (error) { msg('Помилка: '+error.message); return; }
-  draft = null; locked = false; try { localStorage.removeItem(DRAFT); } catch(e){} drawDraft(); renderMode();
+  const id = old ? old.id : data;
+  draft = null; locked = false; editingId = null; try { localStorage.removeItem(DRAFT); } catch(e){} drawDraft(); renderMode();
   await loadPlots(); await openPlot(id);
-  msg('Опубліковано ✔ Посилання — кнопка 🔗');
+  msg(old ? 'Зміни збережено ✔' : 'Опубліковано ✔ Посилання — кнопка 🔗');
+};
+// Редагувати опубліковану ділянку: її межа й мітки потрапляють у чернетку (межа одразу «записана»,
+// мітки можна посувати; «Змінити межу» дозволить перемалювати). «Зберегти зміни» перезапише ділянку.
+$('editPlotBtn').onclick = () => {
+  const p = plots.find(x => x.id === plotId); if (!p) return;
+  if (localStorage.getItem(DRAFT) && !confirm('Поточну чернетку буде замінено ділянкою «' + p.name + '». Продовжити?')) return;
+  // Крок сітки опублікованих міток невідомий — оцінюємо як найменшу відстань між першою міткою та іншими
+  let sp = 0;
+  if (trees.length > 1) {
+    const P = projector([trees[0].lat, trees[0].lng]); sp = Infinity;
+    for (const t of trees.slice(1, 400)) { const [x,y] = P.to([t.lat,t.lng]); sp = Math.min(sp, Math.hypot(x,y)); }
+    sp = Math.round(sp * 4) / 4;   // до кроку слайдера 0,25 м
+  }
+  const d = { pts:p.boundary, locked:true, spacing:sp || 1.5, editingId:p.id,
+    trees: trees.map(t => ({ id:t.id, lat:t.lat, lng:t.lng, olat:t.lat, olng:t.lng })) };
+  startDraft(d); saveDraft();
 };
 $('deleteBtn').onclick = async () => {
   const p = plots.find(x => x.id===plotId);
