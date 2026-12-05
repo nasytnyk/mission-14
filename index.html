@@ -36,7 +36,6 @@
   body:not(.locked) .lockedOnly, body.locked .unlockedOnly { display:none !important; }
   #map.drawing:not(.locked), #map.drawing:not(.locked) .leaflet-interactive { cursor:crosshair; }
   #map.locked .leaflet-interactive { cursor:move; }
-  .leaflet-control-layers { font:13px system-ui; }
   #map.drawing.panning, #map.drawing.panning * { cursor:grab !important; }
   #map.drawing.panning.leaflet-dragging, #map.drawing.panning.leaflet-dragging * { cursor:grabbing !important; }
   .vtx { width:14px; height:14px; box-sizing:border-box; border-radius:50%; background:#ffd54a; border:2px solid #fff;
@@ -85,7 +84,9 @@
           <div class="sld" id="marginD"></div>
         </div>
         <div class="sld" id="estimate" style="color:var(--fg)"></div>
-        <div class="row"><button id="genBtn">🌱 Згенерувати мітки</button><button class="pri" id="publishBtn">☁ Опублікувати</button></div>
+        <div class="row"><button class="pri" id="placeBtn">🌱 Розмістити мітки</button>
+          <button id="clearTreesBtn">🗑 Видалити мітки на ділянці</button></div>
+        <div class="row"><button class="pri" id="publishBtn">☁ Опублікувати</button></div>
         <div class="stat" id="dragHint" hidden>Мітку можна підсунути мишкою в межах кола (третина відстані), щоб обійти пень, камінь чи яму. Сусідні мітки при цьому не зійдуться.</div>
         </div>
       </div>
@@ -115,22 +116,28 @@ const msg = s => { $('msg').textContent = s || ''; };
 // ---------- map ----------
 const map = L.map('map', { preferCanvas:true, maxZoom:22, zoomControl:false }).fitBounds(UA_VIEW);
 L.control.zoom({ position:'bottomright' }).addTo(map);
-// Підложки. maxNativeZoom — останній рівень, який провайдер реально має; далі Leaflet просто збільшує
-// його (розмито), замість порожніх білих плиток.
+// Супутник Esri двома шарами:
+//  • нижній — знімки рівня 17 (є майже скрізь), при наближенні просто збільшуються (розмито);
+//  • верхній — найчіткіші знімки до рівня 19. Там, де Esri такого рівня не має, його плитка
+//    не завантажується і крізь «дірку» видно нижній шар, а не білий фон.
 const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
-const BASES = {
-  'Супутник Esri (найчіткіший)': L.tileLayer(ESRI+'World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:19, attribution:'Tiles © Esri' }),
-  'Супутник Esri (без білих плиток, розмито з z17)': L.tileLayer(ESRI+'World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:17, attribution:'Tiles © Esri' }),
-  'OpenStreetMap (схема)': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:22, maxNativeZoom:19, attribution:'© OpenStreetMap' }),
-  'Топографічна (OpenTopoMap)': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom:22, maxNativeZoom:17, attribution:'© OpenStreetMap, SRTM | © OpenTopoMap' }),
-  'Топографічна Esri': L.tileLayer(ESRI+'World_Topo_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:19, attribution:'Tiles © Esri' }),
-};
-const LABELS = L.tileLayer(ESRI+'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:19 });
-let baseName = null; try { baseName = localStorage.getItem('mission14.base'); } catch(e){}
-(BASES[baseName] || Object.values(BASES)[0]).addTo(map);
-LABELS.addTo(map);   // підписи міст і кордони — щоб орієнтуватися на огляді
-L.control.layers(BASES, { 'Підписи й кордони': LABELS }, { position:'topright' }).addTo(map);
-map.on('baselayerchange', e => { try { localStorage.setItem('mission14.base', e.name); } catch(err){} });
+const IMG = ESRI + 'World_Imagery/MapServer/tile/{z}/{y}/{x}';
+L.tileLayer(IMG, { maxZoom:22, maxNativeZoom:17, attribution:'Tiles © Esri' }).addTo(map);
+const sharp = L.tileLayer(IMG, { maxZoom:22, maxNativeZoom:19, crossOrigin:true }).addTo(map);
+// Якщо замість знімка Esri віддає заглушку («Map data not yet available»), вона маленька й однотонна —
+// такі плитки ховаємо, щоб не перекривали нижній шар.
+sharp.on('tileload', e => { if (e.tile.naturalWidth && isPlaceholder(e.tile)) e.tile.style.visibility = 'hidden'; });
+sharp.on('tileerror', e => { e.tile.style.visibility = 'hidden'; });
+function isPlaceholder(img){
+  try {
+    const c = isPlaceholder.c || (isPlaceholder.c = document.createElement('canvas')); c.width = c.height = 8;
+    const g = c.getContext('2d', { willReadFrequently:true }); g.drawImage(img, 0, 0, 8, 8);
+    const d = g.getImageData(0, 0, 8, 8).data; let mn = 255, mx = 0;
+    for (let i = 0; i < d.length; i += 4) { const v = (d[i]+d[i+1]+d[i+2])/3; mn = Math.min(mn, v); mx = Math.max(mx, v); }
+    return mx - mn < 6;   // майже однотонна плитка = заглушка
+  } catch(e) { return false; }   // без CORS прочитати пікселі не можна — лишаємо як є
+}
+L.tileLayer(ESRI+'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom:22, maxNativeZoom:19 }).addTo(map);
 const svgR = L.svg().addTo(map);
 (function addHatch(){
   const svg = svgR._container, defs = document.createElementNS('http://www.w3.org/2000/svg','defs');
@@ -143,6 +150,7 @@ const pinsLayer  = L.layerGroup().addTo(map);   // маркери ділянок
 const treeLayer  = L.layerGroup().addTo(map);
 const labelLayer = L.layerGroup().addTo(map);
 const draftLayer = L.layerGroup().addTo(map);
+const phantomLayer = L.layerGroup().addTo(map);   // «фантомні» мітки: попередній перегляд генерації
 const hatch = { renderer:svgR, color:'#ffd54a', weight:3, fillColor:'url(#hatch)', fillOpacity:1 };
 
 function drawPlots(){
@@ -192,7 +200,7 @@ document.addEventListener('mousemove', ev => {   // на рівні докуме
 });
 function endTreeDrag(){
   if (!treeDrag) return;
-  map.removeLayer(treeDrag.ring); treeDrag = null; renderMode(); saveDraft(); drawLabels();
+  map.removeLayer(treeDrag.ring); treeDrag = null; map.dragging.enable(); saveDraft(); drawLabels();
 }
 map.on('mouseup', endTreeDrag); document.addEventListener('mouseup', endTreeDrag);
 function drawLabels(){
@@ -362,6 +370,7 @@ function renderMode(){
   // Поки малюємо межу, карта не тягнеться мишею (лише з пробілом); на сенсорних екранах лишаємо як є
   const touch = matchMedia('(pointer: coarse)').matches;
   (draft && !locked && !touch && !spaceDown) ? map.dragging.disable() : map.dragging.enable();
+  if (!treeDrag) drawPhantom();
 }
 $('editBtn').onclick = async () => {
   if (editKey) { editKey = null; try { localStorage.removeItem('mission14.editKey'); } catch(e){} stopDraft(); renderMode(); return; }
@@ -497,21 +506,43 @@ function updateSliders(){
   if (draft && draft.length > 2) s += ` · на цій ділянці ≈ ${Math.round(perHa * areaM2(draft)/1e4).toLocaleString('uk')} (менше через відступ від межі)`;
   $('estimate').textContent = s;
 }
-['rMin','margin'].forEach(k => $(k).addEventListener('input', updateSliders));
+['rMin','margin'].forEach(k => $(k).addEventListener('input', () => { updateSliders(); schedulePhantom(); }));
 updateSliders();
-$('genBtn').onclick = () => {
-  if (trees.length && !confirm('Згенерувати заново? Ручні зсуви міток буде втрачено.')) return;
+
+// Фантомні мітки: поки на записаній межі немає розміщених міток, генеруємо попередній перегляд
+// наживо при кожному русі слайдера. «Розмістити» перетворює їх на справжні.
+let phantom = [], phantomQueued = false;
+function generate(){
   const { rMin, margin } = sliderParams(), P = projector(draft[0]);
-  try {
-    const t0 = performance.now();
-    trees = brickGrid(draft.map(P.to), rMin, margin).map((p,i) => {
-      const [lat,lng] = P.from(p); return { id:i+1, lat, lng, olat:lat, olng:lng }; });
-    draftSpacing = rMin; saveDraft();
-    drawTrees(); msg(`Згенеровано ${trees.length} міток за ${Math.round(performance.now()-t0)} мс.`);
-  } catch(e){ alert(e.message); }
+  return brickGrid(draft.map(P.to), rMin, margin).map(p => P.from(p));
+}
+function schedulePhantom(){
+  if (phantomQueued) return; phantomQueued = true;
+  requestAnimationFrame(() => { phantomQueued = false; drawPhantom(); });   // не частіше за кадр
+}
+function drawPhantom(){
+  phantomLayer.clearLayers(); phantom = [];
+  const on = !!(draft && locked && !trees.length);
+  $('placeBtn').hidden = !on; $('clearTreesBtn').hidden = on || !trees.length;
+  $('rMin').disabled = $('margin').disabled = !on;
+  if (!on) return;
+  try { phantom = generate(); } catch(e) { msg(e.message); return; }
+  for (const [lat,lng] of phantom)
+    L.circleMarker([lat,lng], { radius:5, color:'#fff', weight:1, opacity:.8, fillColor:'#fff', fillOpacity:.35, interactive:false }).addTo(phantomLayer);
+  msg(`Попередній перегляд: ${phantom.length.toLocaleString('uk')} міток`);
+}
+$('placeBtn').onclick = () => {
+  if (!phantom.length) { alert('Немає міток для розміщення — зменшіть відступ або відстань.'); return; }
+  trees = phantom.map(([lat,lng], i) => ({ id:i+1, lat, lng, olat:lat, olng:lng }));
+  draftSpacing = sliderParams().rMin; saveDraft();
+  drawTrees(); drawPhantom(); msg(`Розміщено ${trees.length.toLocaleString('uk')} міток.`);
+};
+$('clearTreesBtn').onclick = () => {
+  if (!confirm('Видалити всі мітки на ділянці (разом із ручними зсувами)?')) return;
+  trees = []; saveDraft(); drawTrees(); drawPhantom();
 };
 $('publishBtn').onclick = async () => {
-  if (!trees.length) { alert('Спершу згенеруйте мітки.'); return; }
+  if (!trees.length) { alert('Спершу розмістіть мітки.'); return; }
   const name = (prompt('Назва ділянки:') || '').trim(); if (!name) return;
   msg('Публікую…');
   const { data:id, error } = await sb.rpc('publish_plot', { k:editKey, p_name:name, p_boundary:draft,
