@@ -26,6 +26,15 @@
   #nav b { font-size:20px; }
   .collapsed .body { display:none; }
   body:not(.editing) .editOnly, body:not(.drafting) .draftOnly, body.drafting .noDraft { display:none !important; }
+  #map.drawing, #map.drawing .leaflet-interactive { cursor:crosshair; }
+  #map.drawing.panning, #map.drawing.panning * { cursor:grab !important; }
+  #map.drawing.panning.leaflet-dragging, #map.drawing.panning.leaflet-dragging * { cursor:grabbing !important; }
+  .vtx { width:14px; height:14px; box-sizing:border-box; border-radius:50%; background:#ffd54a; border:2px solid #fff;
+    box-shadow:0 0 4px rgba(0,0,0,.6); cursor:move; }
+  .vtx:hover { transform:scale(1.3); }
+  #vmenu { position:fixed; z-index:2000; background:#fff; border-radius:6px; box-shadow:0 2px 10px rgba(0,0,0,.3); padding:4px; }
+  #vmenu button { border:none; background:none; width:100%; text-align:left; }
+  #vmenu button:hover { background:#f0f0f0; }
   .tnum { color:#fff; font:bold 11px system-ui; text-shadow:0 0 3px #000,0 0 3px #000; text-align:center; }
   .me { width:16px; height:16px; border-radius:50%; background:#1a73e8; border:3px solid #fff; box-shadow:0 0 6px rgba(0,0,0,.5); box-sizing:border-box; }
   .pin { background:var(--g); color:#fff; border:2px solid #fff; border-radius:14px; padding:3px 8px; white-space:nowrap;
@@ -276,7 +285,10 @@ function renderMode(){
   $('editBtn').textContent = editKey ? '🔓 Вийти' : '🔒 Редагувати';
   $('modeLbl').textContent = editKey ? 'режим редагування' : 'режим перегляду';
   $('deleteBtn').hidden = !plotId;
-  map.getContainer().style.cursor = draft ? 'crosshair' : '';
+  map.getContainer().classList.toggle('drawing', !!draft);
+  // У режимі малювання карта не тягнеться мишею (лише з пробілом); на сенсорних екранах лишаємо як є
+  const touch = matchMedia('(pointer: coarse)').matches;
+  (draft && !touch && !spaceDown) ? map.dragging.disable() : map.dragging.enable();
 }
 $('editBtn').onclick = async () => {
   if (editKey) { editKey = null; try { localStorage.removeItem('mission14.editKey'); } catch(e){} stopDraft(); renderMode(); return; }
@@ -290,13 +302,46 @@ $('editBtn').onclick = async () => {
 
 // Малювання: кожен клік — нова вершина, багатокутник завжди замкнений
 function saveDraft(){ try { localStorage.setItem(DRAFT, JSON.stringify(draft)); } catch(e){} }
+let draftPoly = null;
+const vIcon = L.divIcon({ className:'', html:'<div class="vtx"></div>', iconSize:[14,14] });
 function drawDraft(){
-  draftLayer.clearLayers();
+  draftLayer.clearLayers(); draftPoly = null; hideMenu();
   if (!draft) return;
-  if (draft.length >= 2) L.polygon(draft, { ...hatch, interactive:false }).addTo(draftLayer);
-  draft.forEach(p => L.circleMarker(p, { radius:5, color:'#fff', weight:2, fillColor:'#ffd54a', fillOpacity:1, interactive:false }).addTo(draftLayer));
+  if (draft.length >= 2) draftPoly = L.polygon(draft, { ...hatch, interactive:false }).addTo(draftLayer);
+  draft.forEach((p, i) => {
+    const m = L.marker(p, { icon:vIcon, draggable:true, autoPan:true }).addTo(draftLayer);
+    m.on('drag', e => { draft[i] = [e.latlng.lat, e.latlng.lng]; draftPoly?.setLatLngs(draft); });
+    m.on('dragend', () => { clearTrees(); saveDraft(); stats(); });
+    m.on('contextmenu', e => { L.DomEvent.preventDefault(e.originalEvent); showMenu(e.originalEvent, i); });
+  });
   stats();
 }
+function clearTrees(){ if (trees.length) { trees = []; drawTrees(); } }
+
+// Контекстне меню вершини
+const menu = document.createElement('div'); menu.id = 'vmenu'; menu.hidden = true;
+menu.innerHTML = '<button id="vDel">🗑 Видалити</button>'; document.body.appendChild(menu);
+let menuIdx = -1;
+function showMenu(ev, i){ menuIdx = i; menu.hidden = false; menu.style.left = ev.clientX + 'px'; menu.style.top = ev.clientY + 'px'; }
+function hideMenu(){ menu.hidden = true; menuIdx = -1; }
+$('vDel').onclick = () => { if (menuIdx < 0) return; draft.splice(menuIdx, 1); clearTrees(); saveDraft(); drawDraft(); };
+document.addEventListener('mousedown', e => { if (!menu.contains(e.target)) hideMenu(); });
+map.on('movestart zoomstart', hideMenu);
+
+// Пробіл — «рука»: поки затиснутий, карту можна тягнути; без нього клік ставить точку
+let spaceDown = false;
+function setPan(on){
+  spaceDown = on;
+  if (!draft) return;
+  on ? map.dragging.enable() : map.dragging.disable();
+  map.getContainer().classList.toggle('panning', on);
+}
+document.addEventListener('keydown', e => {
+  if (e.code !== 'Space' || !draft || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  e.preventDefault(); if (!spaceDown) setPan(true);
+});
+document.addEventListener('keyup', e => { if (e.code === 'Space') setPan(false); });
+window.addEventListener('blur', () => setPan(false));
 function startDraft(points){
   if (plotId) openPlot('');
   draft = points || []; trees = []; drawTrees(); drawDraft(); renderMode();
@@ -307,13 +352,13 @@ function stopDraft(){
   trees = []; drawTrees(); drawDraft(); renderMode(); stats();
 }
 map.on('click', e => {
-  if (!draft) return;
+  if (!draft || spaceDown) return;
   draft.push([e.latlng.lat, e.latlng.lng]);
-  if (trees.length) { trees = []; drawTrees(); }   // межа змінилась — мітки треба згенерувати заново
+  clearTrees();   // межа змінилась — мітки треба згенерувати заново
   saveDraft(); drawDraft();
 });
 $('newBtn').onclick = () => startDraft([]);
-$('undoBtn').onclick = () => { draft.pop(); trees = []; drawTrees(); saveDraft(); drawDraft(); };
+$('undoBtn').onclick = () => { draft.pop(); clearTrees(); saveDraft(); drawDraft(); };
 $('cancelBtn').onclick = () => { if (draft.length && !confirm('Скасувати чернетку?')) return; stopDraft(); };
 $('genBtn').onclick = () => {
   if (draft.length < 3) { alert('Поставте щонайменше 3 точки.'); return; }
