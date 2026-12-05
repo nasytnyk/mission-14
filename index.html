@@ -80,11 +80,6 @@
           <input id="rMin" type="range" min="0.75" max="6" step="0.25" value="1.5">
           <div class="sld" id="rMinD"></div>
         </div>
-        <div class="sl">
-          <div class="slh"><b>Відступ від межі</b><span id="marginV"></span></div>
-          <input id="margin" type="range" min="0" max="10" step="0.5" value="1">
-          <div class="sld" id="marginD"></div>
-        </div>
         <div class="sld" id="estimate" style="color:var(--fg)"></div>
         <div class="row"><button class="pri" id="placeBtn">🌱 Розмістити мітки</button>
           <button id="clearTreesBtn">🗑 Видалити мітки на ділянці</button></div>
@@ -224,6 +219,8 @@ function stats(){
   else if (!p) s = plots.length ? `Ділянок: ${plots.length} · міток: ${plots.reduce((a,x)=>a+x.count,0).toLocaleString('uk')}` : '';
   if (b && b.length>2) s += `${s?' · ':''}${(areaM2(b)/1e4).toFixed(2)} га`;
   if (trees.length) s += ` · міток: ${trees.length.toLocaleString('uk')}`;
+  const sp = draft ? (trees.length ? draftSpacing : 0) : (p ? p.spacing : 0);
+  if (trees.length && sp) s += ` · відстань між деревами: ${String(sp).replace('.', ',')} м`;
   $('stats').textContent = s;
 }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -248,15 +245,6 @@ function inPoly([x,y], pts){
   }
   return c;
 }
-function distToEdge([x,y], pts){
-  let d = Infinity;
-  for (let i=0,j=pts.length-1;i<pts.length;j=i++){
-    const [ax,ay]=pts[j],[bx,by]=pts[i], dx=bx-ax, dy=by-ay;
-    const t = Math.max(0, Math.min(1, ((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1)));
-    d = Math.min(d, Math.hypot(x-ax-t*dx, y-ay-t*dy));
-  }
-  return d;
-}
 function haversine(a,b){
   const r = Math.PI/180, dLa=(b[0]-a[0])*r, dLn=(b[1]-a[1])*r;
   const h = Math.sin(dLa/2)**2 + Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dLn/2)**2;
@@ -270,7 +258,7 @@ function bearing(a,b){
 // «Цегляна кладка»: ряди через r·√3/2, кожен наступний зсунутий на пів кроку.
 // Тоді кожне дерево рівно на відстані r від шести сусідів (трикутна сітка) — найщільніше
 // пакування при заданій мінімальній відстані. Ряди йдуть паралельно найдовшій стороні межі.
-function brickGrid(pts, r, margin){
+function brickGrid(pts, r){
   let ang = 0, best = 0;
   for (let i = 0; i < pts.length; i++){
     const a = pts[i], b = pts[(i+1) % pts.length], len = Math.hypot(b[0]-a[0], b[1]-a[1]);
@@ -284,10 +272,10 @@ function brickGrid(pts, r, margin){
   const dy = r * Math.sqrt(3) / 2;
   if ((x1-x0)/r * (y1-y0)/dy > 3e6) throw new Error('Ділянка завелика для браузера при такій відстані.');
   const out = [];
-  for (let row = 0, y = y0 + margin; y <= y1; row++, y += dy){
+  for (let row = 0, y = y0; y <= y1; row++, y += dy){
     const line = [];
     for (let x = x0 + (row % 2 ? r/2 : 0); x <= x1; x += r){
-      if (inPoly([x,y], rp) && distToEdge([x,y], rp) >= margin) line.push(unrot([x,y]));
+      if (inPoly([x,y], rp)) line.push(unrot([x,y]));
     }
     if (row % 2) line.reverse();   // нумерація «змійкою»: зручно йти ряд за рядом
     out.push(...line);
@@ -333,6 +321,7 @@ async function openPlot(id, keepView){
   }
   if (plotId !== p.id) return;   // поки вантажили, користувач перейшов на іншу
   trees = rows.map(r => ({ id:r.num, lat:r.lat, lng:r.lng }));
+  if (p.spacing === undefined) p.spacing = estimateSpacing(trees);
   drawTrees(); refreshNav(); msg('');
 }
 $('plotSel').onchange = () => {
@@ -503,31 +492,36 @@ const DESC = {
     [4,    'Як середньовіковий сосняк чи ялинник (50–70 років), де природне зрідження вже залишило лише сильні дерева. Садити ліс із такою відстанню не варто, але це добрий орієнтир «як ліс виглядатиме з часом».'],
     [5,    'Як стиглий сосновий або ялиновий ліс (80–120 років): високі прямі стовбури, крони стикаються на висоті. Для посадки — лише для поодиноких дерев, алей, парків.'],
     [6,    'Як стара діброва: дуби віком 150+ років з кронами 10–15 м у поперечнику, світлий ліс з підліском. Для посадки — лише паркова чи солітерна (одиночна) посадка.'] ]),
-  margin: v => pick(v, [
-    [0,  'Впритул до межі. Дерева можуть вийти за ділянку, коли виростуть: ризик конфлікту із сусідами чи дорогою.'],
-    [2,  'Мінімальний відступ: стежка для проходу людини.'],
-    [4,  'Смуга для проїзду техніки й обслуговування; крони не нависатимуть над сусідньою ділянкою.'],
-    [6,  'Захисна смуга від доріг, ЛЕП і полів, може слугувати протипожежним розривом.'],
-    [10, 'Широка смуга під узлісся: її можна лишити траві й чагарникам, що дає природний перехід від поля до лісу.'] ]),
 };
-const UNITS = { rMin: v => v + ' м', margin: v => v + ' м' };
-function sliderParams(){ return { rMin:+$('rMin').value, margin:+$('margin').value }; }
+function sliderParams(){ return { rMin:+$('rMin').value }; }
 function updateSliders(){
-  for (const k of ['rMin','margin']) { const v = +$(k).value; $(k+'V').textContent = UNITS[k](v); $(k+'D').textContent = DESC[k](v); }
-  const perHa = 2 / Math.sqrt(3) * 10000 / sliderParams().rMin ** 2;
-  let s = `≈ ${(Math.round(perHa/10)*10).toLocaleString('uk')} дерев/га`;
-  if (draft && draft.length > 2) s += ` · на цій ділянці ≈ ${Math.round(perHa * areaM2(draft)/1e4).toLocaleString('uk')} (менше через відступ від межі)`;
-  $('estimate').textContent = s;
+  const v = sliderParams().rMin; $('rMinV').textContent = v + ' м'; $('rMinD').textContent = DESC.rMin(v);
+  const perHa = 2 / Math.sqrt(3) * 10000 / v ** 2;
+  $('estimate').textContent = `≈ ${(Math.round(perHa/10)*10).toLocaleString('uk')} дерев/га`;
 }
-['rMin','margin'].forEach(k => $(k).addEventListener('input', () => { updateSliders(); schedulePhantom(); }));
+$('rMin').addEventListener('input', () => { updateSliders(); schedulePhantom(); });
+// Крок сітки опублікованих міток у базі не зберігається — оцінюємо як медіану відстаней
+// до найближчого сусіда (стійко до кількох вручну зсунутих міток). Округлюємо до 0,25 м.
+function estimateSpacing(ts){
+  if (ts.length < 2) return 0;
+  const P = projector([ts[0].lat, ts[0].lng]), v = ts.map(t => P.to([t.lat, t.lng])), nn = [];
+  const step = Math.max(1, Math.floor(v.length / 40));
+  for (let i = 0; i < v.length; i += step) {
+    let m = Infinity;
+    for (let j = 0; j < v.length; j++) if (j !== i) m = Math.min(m, Math.hypot(v[i][0]-v[j][0], v[i][1]-v[j][1]));
+    nn.push(m);
+  }
+  nn.sort((a, b) => a - b);
+  return Math.round(nn[nn.length >> 1] * 4) / 4;
+}
 updateSliders();
 
 // Фантомні мітки: поки на записаній межі немає розміщених міток, генеруємо попередній перегляд
 // наживо при кожному русі слайдера. «Розмістити» перетворює їх на справжні.
 let phantom = [], phantomQueued = false;
 function generate(){
-  const { rMin, margin } = sliderParams(), P = projector(draft[0]);
-  return brickGrid(draft.map(P.to), rMin, margin).map(p => P.from(p));
+  const { rMin } = sliderParams(), P = projector(draft[0]);
+  return brickGrid(draft.map(P.to), rMin).map(p => P.from(p));
 }
 function schedulePhantom(){
   if (phantomQueued) return; phantomQueued = true;
@@ -537,7 +531,7 @@ function drawPhantom(){
   phantomLayer.clearLayers(); phantom = [];
   const on = !!(draft && locked && !trees.length);
   $('placeBtn').hidden = !on; $('clearTreesBtn').hidden = on || !trees.length;
-  $('rMin').disabled = $('margin').disabled = !on;
+  $('rMin').disabled = !on;
   if (!on) return;
   try { phantom = generate(); } catch(e) { msg(e.message); return; }
   for (const [lat,lng] of phantom)
@@ -545,7 +539,7 @@ function drawPhantom(){
   msg(`Попередній перегляд: ${phantom.length.toLocaleString('uk')} міток`);
 }
 $('placeBtn').onclick = () => {
-  if (!phantom.length) { alert('Немає міток для розміщення — зменшіть відступ або відстань.'); return; }
+  if (!phantom.length) { alert('Немає міток для розміщення — зменшіть відстань між деревами.'); return; }
   trees = phantom.map(([lat,lng], i) => ({ id:i+1, lat, lng, olat:lat, olng:lng }));
   draftSpacing = sliderParams().rMin; saveDraft();
   drawTrees(); drawPhantom(); msg(`Розміщено ${trees.length.toLocaleString('uk')} міток.`);
@@ -580,13 +574,7 @@ $('publishBtn').onclick = async () => {
 $('editPlotBtn').onclick = () => {
   const p = plots.find(x => x.id === plotId); if (!p) return;
   if (localStorage.getItem(DRAFT) && !confirm('Поточну чернетку буде замінено ділянкою «' + p.name + '». Продовжити?')) return;
-  // Крок сітки опублікованих міток невідомий — оцінюємо як найменшу відстань між першою міткою та іншими
-  let sp = 0;
-  if (trees.length > 1) {
-    const P = projector([trees[0].lat, trees[0].lng]); sp = Infinity;
-    for (const t of trees.slice(1, 400)) { const [x,y] = P.to([t.lat,t.lng]); sp = Math.min(sp, Math.hypot(x,y)); }
-    sp = Math.round(sp * 4) / 4;   // до кроку слайдера 0,25 м
-  }
+  const sp = estimateSpacing(trees);
   const d = { pts:p.boundary, locked:true, spacing:sp || 1.5, editingId:p.id,
     trees: trees.map(t => ({ id:t.id, lat:t.lat, lng:t.lng, olat:t.lat, olng:t.lng })) };
   startDraft(d); saveDraft();
