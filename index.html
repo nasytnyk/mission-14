@@ -178,7 +178,7 @@ function drawTrees(){
 // лишаться щонайменше на третину відстані одна від одної.
 let treeDrag = null;
 function startTreeDrag(e, t, m){
-  L.DomEvent.stop(e); map.dragging.disable(); m.closeTooltip();
+  L.DomEvent.stop(e.originalEvent); map.dragging.disable(); m.closeTooltip();
   const maxShift = draftSpacing / 3;
   const ring = L.circle([t.olat, t.olng], { radius:maxShift, color:'#fff', weight:1, dashArray:'3 3', fill:false, interactive:false }).addTo(map);
   treeDrag = { t, m, ring, maxShift, P: projector([t.olat, t.olng]) };
