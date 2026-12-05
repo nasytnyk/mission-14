@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Mission 14 — Trees</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root { --g:#1f7a3a; --bg:#fff; --fg:#1b1b1b; --mut:#666; }
+  html,body { margin:0; height:100%; font:14px/1.35 system-ui,sans-serif; color:var(--fg); background:var(--bg); }
+  #map { position:absolute; inset:0; }
+  #panel { position:absolute; z-index:1000; top:10px; left:10px; width:290px; max-width:calc(100vw - 32px);
+    background:var(--bg); border-radius:10px; box-shadow:0 2px 12px rgba(0,0,0,.25); padding:10px 12px; }
+  #panel h1 { font-size:16px; margin:0 0 6px; display:flex; justify-content:space-between; align-items:center; }
+  #panel h1 button { padding:2px 8px; }
+  .tabs { display:flex; gap:4px; margin-bottom:8px; }
+  .tabs button { flex:1; }
+  .tabs button.on { background:var(--g); color:#fff; border-color:var(--g); }
+  button { font:inherit; padding:6px 10px; border:1px solid #bbb; border-radius:6px; background:#f4f4f4; cursor:pointer; }
+  button.pri { background:var(--g); color:#fff; border-color:var(--g); }
+  button:disabled { opacity:.5; }
+  .row { display:flex; gap:6px; align-items:center; margin:6px 0; flex-wrap:wrap; }
+  label { color:var(--mut); }
+  input[type=number] { width:64px; font:inherit; padding:3px; }
+  .stat { color:var(--mut); font-size:13px; }
+  #nav { font-size:15px; }
+  #nav b { font-size:22px; }
+  .collapsed .body { display:none; }
+  .tnum { background:none; border:none; color:#fff; font:bold 11px system-ui; text-shadow:0 0 3px #000,0 0 3px #000; text-align:center; }
+  .me { width:16px; height:16px; border-radius:50%; background:#1a73e8; border:3px solid #fff; box-shadow:0 0 6px rgba(0,0,0,.5); box-sizing:border-box; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <h1>🌳 Mission 14 <button id="collapse">–</button></h1>
+  <div class="body">
+    <div class="tabs"><button id="tabPlan" class="on">Планування</button><button id="tabPlant">Посадка</button></div>
+
+    <div id="planUI">
+      <div class="row">
+        <button id="drawBtn">✏️ Малювати межу</button>
+        <button id="finishBtn" disabled>Завершити</button>
+      </div>
+      <div class="stat" id="drawHint">Клікайте по карті, щоб ставити вершини.</div>
+      <div class="row"><label>Відстань, м</label><input id="rMin" type="number" step="0.1" value="2"> <label>варіація</label><input id="rVar" type="number" step="0.1" value="0.6"></div>
+      <div class="row"><label>Відступ від межі, м</label><input id="margin" type="number" step="0.5" value="1"></div>
+      <div class="row"><button class="pri" id="genBtn">🌱 Згенерувати дерева</button></div>
+      <div class="row"><button id="exportBtn">⬇ Експорт GeoJSON</button>
+        <button id="importBtn">⬆ Імпорт</button><input id="file" type="file" accept=".geojson,.json" hidden></div>
+      <div class="row"><button id="clearBtn">🗑 Очистити все</button></div>
+    </div>
+
+    <div id="plantUI" hidden>
+      <div class="row"><button class="pri" id="gpsBtn">📍 Увімкнути GPS</button></div>
+      <div id="nav" class="stat">GPS вимкнено.</div>
+      <div class="row"><button class="pri" id="plantedBtn" disabled>✅ Посаджено найближче</button></div>
+      <div class="stat">Порада: тап по мітці перемикає статус «посаджено».</div>
+    </div>
+    <div class="stat" id="stats" style="margin-top:6px"></div>
+  </div>
+</div>
+
+<script>
+// ---------- state ----------
+const STORE = 'mission14.v1';
+let boundary = null;   // [[lat,lng],...]
+let trees = [];        // {id, lat, lng, status, planted_at, planted_lat, planted_lng}
+let drawing = false, draft = [];
+
+// ---------- map ----------
+const map = L.map('map', { preferCanvas: true, maxZoom: 22 }).setView([49.0, 31.0], 6);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 22, maxNativeZoom: 19, attribution: 'Tiles © Esri'
+}).addTo(map);
+const svgR = L.svg().addTo(map);
+// hatch pattern
+(function addHatch(){
+  const svg = svgR._container, ns = 'http://www.w3.org/2000/svg';
+  const defs = document.createElementNS(ns,'defs');
+  defs.innerHTML = '<pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+    '<line x1="0" y1="0" x2="0" y2="10" stroke="#ffd54a" stroke-width="2.5" stroke-opacity=".7"/></pattern>';
+  svg.insertBefore(defs, svg.firstChild);
+})();
+const boundaryLayer = L.layerGroup().addTo(map);
+const treeLayer = L.layerGroup().addTo(map);
+const labelLayer = L.layerGroup().addTo(map);
+const draftLayer = L.layerGroup().addTo(map);
+
+function drawBoundary(){
+  boundaryLayer.clearLayers();
+  if (!boundary) return;
+  L.polygon(boundary, { renderer: svgR, color:'#ffd54a', weight:3, fillColor:'url(#hatch)', fillOpacity:1, interactive:false }).addTo(boundaryLayer);
+}
+const treeMarkers = new Map();
+function treeStyle(t){ return t.status==='planted'
+  ? { radius:6, color:'#fff', weight:1.5, fillColor:'#2ecc40', fillOpacity:1 }
+  : { radius:6, color:'#fff', weight:1.5, fillColor:'#e67e22', fillOpacity:.9 }; }
+function drawTrees(){
+  treeLayer.clearLayers(); treeMarkers.clear();
+  for (const t of trees){
+    const m = L.circleMarker([t.lat,t.lng], treeStyle(t)).addTo(treeLayer);
+    m.bindTooltip('№'+t.id);
+    m.on('click', () => { if (mode==='plant') togglePlanted(t); });
+    treeMarkers.set(t.id, m);
+  }
+  drawLabels(); stats();
+}
+function drawLabels(){
+  labelLayer.clearLayers();
+  if (map.getZoom() < 19) return;
+  const b = map.getBounds().pad(0.1); let n = 0;
+  for (const t of trees){
+    if (!b.contains([t.lat,t.lng])) continue;
+    if (++n > 600) break;
+    L.marker([t.lat,t.lng], { interactive:false, icon: L.divIcon({ className:'tnum', html:t.id, iconSize:[30,12], iconAnchor:[15,-6] }) }).addTo(labelLayer);
+  }
+}
+map.on('moveend zoomend', drawLabels);
+function stats(){
+  const p = trees.filter(t=>t.status==='planted').length;
+  let s = trees.length ? `Дерев: ${trees.length} · посаджено: ${p}` : 'Дерев ще немає.';
+  if (boundary) s += ` · площа: ${(areaM2(boundary)/10000).toFixed(2)} га`;
+  document.getElementById('stats').textContent = s;
+}
+
+// ---------- persistence ----------
+function save(){ try { localStorage.setItem(STORE, JSON.stringify(toGeoJSON())); } catch(e){} stats(); }
+function load(){ try { const s = localStorage.getItem(STORE); if (s) fromGeoJSON(JSON.parse(s), true); } catch(e){} }
+function toGeoJSON(){
+  const f = [];
+  if (boundary) f.push({ type:'Feature', properties:{ kind:'boundary' },
+    geometry:{ type:'Polygon', coordinates:[[...boundary, boundary[0]].map(([a,b])=>[b,a])] } });
+  for (const t of trees) f.push({ type:'Feature',
+    properties:{ kind:'tree', id:t.id, status:t.status, planted_at:t.planted_at||null,
+      planted_lat:t.planted_lat??null, planted_lng:t.planted_lng??null },
+    geometry:{ type:'Point', coordinates:[t.lng, t.lat] } });
+  return { type:'FeatureCollection', properties:{ project:'mission-14', version:1 }, features:f };
+}
+function fromGeoJSON(g, quiet){
+  boundary = null; trees = [];
+  for (const f of g.features||[]){
+    const gm = f.geometry, p = f.properties||{};
+    if (gm?.type==='Polygon') { const r = gm.coordinates[0].map(([x,y])=>[y,x]); r.pop(); boundary = r; }
+    else if (gm?.type==='Point') trees.push({ id:p.id ?? trees.length+1, lat:gm.coordinates[1], lng:gm.coordinates[0],
+      status:p.status||'planned', planted_at:p.planted_at, planted_lat:p.planted_lat, planted_lng:p.planted_lng });
+  }
+  drawBoundary(); drawTrees();
+  if (boundary) map.fitBounds(boundary, { maxZoom:19 });
+  else if (trees.length) map.fitBounds(trees.map(t=>[t.lat,t.lng]));
+}
+
+// ---------- geometry (local meters) ----------
+const R = 6371000;
+function projector(ref){
+  const k = Math.cos(ref[0]*Math.PI/180);
+  return {
+    to: ([la,ln]) => [ (ln-ref[1])*Math.PI/180*R*k, (la-ref[0])*Math.PI/180*R ],
+    from: ([x,y]) => [ ref[0] + y/R*180/Math.PI, ref[1] + x/(R*k)*180/Math.PI ]
+  };
+}
+function areaM2(poly){
+  const P = projector(poly[0]), pts = poly.map(P.to); let a = 0;
+  for (let i=0,j=pts.length-1;i<pts.length;j=i++) a += (pts[j][0]+pts[i][0])*(pts[j][1]-pts[i][1]);
+  return Math.abs(a/2);
+}
+function inPoly([x,y], pts){
+  let c = false;
+  for (let i=0,j=pts.length-1;i<pts.length;j=i++){
+    const [xi,yi]=pts[i],[xj,yj]=pts[j];
+    if ((yi>y)!==(yj>y) && x < (xj-xi)*(y-yi)/(yj-yi)+xi) c = !c;
+  }
+  return c;
+}
+function distToEdge([x,y], pts){
+  let d = Infinity;
+  for (let i=0,j=pts.length-1;i<pts.length;j=i++){
+    const [ax,ay]=pts[j],[bx,by]=pts[i], dx=bx-ax, dy=by-ay;
+    const t = Math.max(0, Math.min(1, ((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1)));
+    d = Math.min(d, Math.hypot(x-ax-t*dx, y-ay-t*dy));
+  }
+  return d;
+}
+function haversine(a,b){
+  const toR = Math.PI/180, dLa=(b[0]-a[0])*toR, dLn=(b[1]-a[1])*toR;
+  const h = Math.sin(dLa/2)**2 + Math.cos(a[0]*toR)*Math.cos(b[0]*toR)*Math.sin(dLn/2)**2;
+  return 2*R*Math.asin(Math.sqrt(h));
+}
+function bearing(a,b){
+  const toR=Math.PI/180, y=Math.sin((b[1]-a[1])*toR)*Math.cos(b[0]*toR),
+    x=Math.cos(a[0]*toR)*Math.sin(b[0]*toR)-Math.sin(a[0]*toR)*Math.cos(b[0]*toR)*Math.cos((b[1]-a[1])*toR);
+  return (Math.atan2(y,x)/toR+360)%360;
+}
+
+// smooth value noise -> natural density variation (groves / sparser spots)
+function makeNoise(scale){
+  const seed = Math.random()*1e4, h = (i,j) => { const s = Math.sin(i*127.1+j*311.7+seed)*43758.5453; return s-Math.floor(s); };
+  const sm = t => t*t*(3-2*t);
+  return (x,y) => { x/=scale; y/=scale; const i=Math.floor(x), j=Math.floor(y), fx=sm(x-i), fy=sm(y-j);
+    const a=h(i,j), b=h(i+1,j), c=h(i,j+1), d=h(i+1,j+1);
+    return a+(b-a)*fx+(c-a)*fy+(a-b-c+d)*fx*fy; };
+}
+
+// Bridson Poisson-disk sampling with variable radius
+function poisson(pts, rMin, rVar, margin){
+  const xs=pts.map(p=>p[0]), ys=pts.map(p=>p[1]);
+  const x0=Math.min(...xs), y0=Math.min(...ys), W=Math.max(...xs)-x0, H=Math.max(...ys)-y0;
+  const rMax = rMin + rVar, cell = rMin/Math.SQRT2, gw=Math.ceil(W/cell)+1, gh=Math.ceil(H/cell)+1;
+  if (gw*gh > 2.5e7) throw new Error('Ділянка завелика для браузера при такій відстані.');
+  const grid = new Int32Array(gw*gh).fill(-1), out = [], rad = [], active = [];
+  const noise = makeNoise(25);
+  const rAt = (x,y) => rMin + rVar*noise(x,y);
+  const ok = (x,y,r) => {
+    if (!inPoly([x,y],pts) || distToEdge([x,y],pts) < margin) return false;
+    const gx=Math.floor((x-x0)/cell), gy=Math.floor((y-y0)/cell), s=Math.ceil(rMax/cell);
+    for (let j=Math.max(0,gy-s); j<=Math.min(gh-1,gy+s); j++)
+      for (let i=Math.max(0,gx-s); i<=Math.min(gw-1,gx+s); i++){
+        const k = grid[j*gw+i]; if (k<0) continue;
+        const need = Math.max(r, rad[k]);
+        if ((out[k][0]-x)**2 + (out[k][1]-y)**2 < need*need) return false;
+      }
+    return true;
+  };
+  const add = (x,y,r) => { out.push([x,y]); rad.push(r); active.push(out.length-1);
+    grid[Math.floor((y-y0)/cell)*gw + Math.floor((x-x0)/cell)] = out.length-1; };
+  // seeds: several random starts so disjoint parts of concave polygons are filled
+  for (let tries=0, seeds=0; tries<5000 && seeds<20; tries++){
+    const x=x0+Math.random()*W, y=y0+Math.random()*H, r=rAt(x,y);
+    if (ok(x,y,r)) { add(x,y,r); seeds++; }
+  }
+  while (active.length){
+    const ai = Math.floor(Math.random()*active.length), [px,py] = out[active[ai]], r = rad[active[ai]];
+    let found = false;
+    for (let n=0; n<30; n++){
+      const a = Math.random()*2*Math.PI, d = r*(1+Math.random());
+      const x = px+Math.cos(a)*d, y = py+Math.sin(a)*d;
+      if (x<x0||y<y0||x>x0+W||y>y0+H) continue;
+      const rr = rAt(x,y);
+      if (ok(x,y,rr)) { add(x,y,rr); found = true; break; }
+    }
+    if (!found) { active[ai] = active[active.length-1]; active.pop(); }
+  }
+  // snake numbering by rows (convenient walking order for planters)
+  const band = rMin*3;
+  out.sort((a,b) => { const ra=Math.floor(a[1]/band), rb=Math.floor(b[1]/band);
+    return ra!==rb ? rb-ra : (ra%2 ? b[0]-a[0] : a[0]-b[0]); });
+  return out;
+}
+
+// ---------- planning UI ----------
+const $ = id => document.getElementById(id);
+$('drawBtn').onclick = () => { drawing = true; draft = []; draftLayer.clearLayers(); $('finishBtn').disabled = false;
+  $('drawHint').textContent = 'Клікайте вершини ділянки. Потім «Завершити».'; map.getContainer().style.cursor='crosshair'; };
+map.on('click', e => {
+  if (!drawing) return;
+  draft.push([e.latlng.lat, e.latlng.lng]);
+  draftLayer.clearLayers();
+  L.polyline(draft, { color:'#ffd54a', weight:3, dashArray:'6 4' }).addTo(draftLayer);
+  draft.forEach(p => L.circleMarker(p, { radius:4, color:'#ffd54a' }).addTo(draftLayer));
+});
+$('finishBtn').onclick = () => {
+  if (draft.length < 3) { alert('Потрібно щонайменше 3 вершини.'); return; }
+  boundary = draft; drawing = false; draftLayer.clearLayers(); $('finishBtn').disabled = true;
+  map.getContainer().style.cursor=''; $('drawHint').textContent = 'Межу збережено.';
+  if (trees.length && confirm('Нова межа. Видалити старі дерева?')) trees = [];
+  drawBoundary(); drawTrees(); save();
+};
+$('genBtn').onclick = () => {
+  if (!boundary) { alert('Спершу намалюйте межу ділянки.'); return; }
+  if (trees.some(t=>t.status==='planted') && !confirm('Є посаджені дерева. Перегенерувати все одно?')) return;
+  const rMin = Math.max(0.5, +$('rMin').value), rVar = Math.max(0, +$('rVar').value), margin = Math.max(0, +$('margin').value);
+  const P = projector(boundary[0]);
+  try {
+    const t0 = performance.now();
+    const pts = poisson(boundary.map(P.to), rMin, rVar, margin);
+    trees = pts.map((p,i) => { const [lat,lng] = P.from(p); return { id:i+1, lat, lng, status:'planned' }; });
+    drawTrees(); save();
+    $('drawHint').textContent = `Згенеровано ${trees.length} за ${Math.round(performance.now()-t0)} мс.`;
+  } catch(e){ alert(e.message); }
+};
+$('exportBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify(toGeoJSON(), null, 1)], { type:'application/geo+json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = `mission14-${new Date().toISOString().slice(0,10)}.geojson`; a.click();
+};
+$('importBtn').onclick = () => $('file').click();
+$('file').onchange = async e => { const f = e.target.files[0]; if (!f) return;
+  try { fromGeoJSON(JSON.parse(await f.text())); save(); } catch(err){ alert('Не вдалося прочитати файл: '+err.message); }
+  e.target.value = ''; };
+$('clearBtn').onclick = () => { if (!confirm('Видалити межу і всі дерева?')) return;
+  boundary = null; trees = []; drawBoundary(); drawTrees(); save(); };
+$('collapse').onclick = () => { const c = $('panel').classList.toggle('collapsed'); $('collapse').textContent = c ? '+' : '–'; };
+
+// ---------- planting mode ----------
+let mode = 'plan', watchId = null, me = null, meMarker = null, accCircle = null, navLine = null, wakeLock = null, follow = true;
+function setMode(m){ mode = m; $('tabPlan').classList.toggle('on', m==='plan'); $('tabPlant').classList.toggle('on', m==='plant');
+  $('planUI').hidden = m!=='plan'; $('plantUI').hidden = m!=='plant'; drawing = false; }
+$('tabPlan').onclick = () => setMode('plan');
+$('tabPlant').onclick = () => setMode('plant');
+
+$('gpsBtn').onclick = async () => {
+  if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; $('gpsBtn').textContent='📍 Увімкнути GPS';
+    $('nav').textContent='GPS вимкнено.'; $('plantedBtn').disabled = true; try { wakeLock?.release(); } catch(e){} return; }
+  if (!navigator.geolocation) { alert('Геолокація недоступна.'); return; }
+  follow = true;
+  watchId = navigator.geolocation.watchPosition(onPos, err => { $('nav').textContent = 'Помилка GPS: '+err.message; },
+    { enableHighAccuracy:true, maximumAge:1000, timeout:20000 });
+  $('gpsBtn').textContent = '⏹ Вимкнути GPS'; $('nav').textContent = 'Шукаю супутники…';
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch(e){}
+};
+map.on('dragstart', () => { follow = false; });
+function nearestUnplanted(){
+  let best = null, bd = Infinity;
+  for (const t of trees){ if (t.status==='planted') continue;
+    const d = haversine(me, [t.lat,t.lng]); if (d < bd) { bd = d; best = t; } }
+  return best ? { t:best, d:bd } : null;
+}
+const DIRS = ['Пн','ПнСх','Сх','ПдСх','Пд','ПдЗх','Зх','ПнЗх'];
+function onPos(p){
+  me = [p.coords.latitude, p.coords.longitude]; const acc = p.coords.accuracy;
+  if (!meMarker){
+    accCircle = L.circle(me, { radius:acc, color:'#1a73e8', weight:1, fillOpacity:.12, interactive:false }).addTo(map);
+    meMarker = L.marker(me, { icon: L.divIcon({ className:'', html:'<div class="me"></div>', iconSize:[16,16] }), interactive:false, zIndexOffset:1000 }).addTo(map);
+    map.setView(me, Math.max(map.getZoom(), 19));
+  } else { meMarker.setLatLng(me); accCircle.setLatLng(me).setRadius(acc); if (follow) map.panTo(me, { animate:true }); }
+  const n = nearestUnplanted();
+  if (navLine) { map.removeLayer(navLine); navLine = null; }
+  if (!n) { $('nav').innerHTML = `Точність ±${acc.toFixed(0)} м. Непосаджених дерев немає 🎉`; $('plantedBtn').disabled = true; return; }
+  const br = bearing(me, [n.t.lat,n.t.lng]);
+  navLine = L.polyline([me, [n.t.lat,n.t.lng]], { color:'#1a73e8', weight:2, dashArray:'4 4', interactive:false }).addTo(map);
+  $('nav').innerHTML = `Найближче: <b>№${n.t.id}</b><br>${n.d.toFixed(1)} м · ${DIRS[Math.round(br/45)%8]} (${br.toFixed(0)}°)<br>` +
+    `<span style="color:${acc>5?'#c0392b':'#1f7a3a'}">Точність GPS ±${acc.toFixed(0)} м</span>`;
+  $('plantedBtn').disabled = false;
+}
+function togglePlanted(t){
+  if (t.status === 'planted') { if (!confirm(`Скасувати посадку №${t.id}?`)) return;
+    t.status='planned'; t.planted_at=t.planted_lat=t.planted_lng=null; }
+  else { t.status='planted'; t.planted_at=new Date().toISOString(); if (me) { t.planted_lat=me[0]; t.planted_lng=me[1]; } }
+  treeMarkers.get(t.id)?.setStyle(treeStyle(t)); save();
+  if (me) onPos({ coords:{ latitude:me[0], longitude:me[1], accuracy:accCircle.getRadius() } });
+}
+$('plantedBtn').onclick = () => { const n = me && nearestUnplanted(); if (n) togglePlanted(n.t); };
+
+load();
+if (!trees.length && !boundary) map.locate({ setView:true, maxZoom:16 });
+</script>
+</body>
+</html>
