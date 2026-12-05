@@ -497,7 +497,7 @@ const DESC = {
 };
 function sliderParams(){ return { rMin:+$('rMin').value }; }
 function updateSliders(){
-  const v = sliderParams().rMin; $('rMinV').textContent = v + ' м'; $('rMinD').textContent = DESC.rMin(v);
+  const v = sliderParams().rMin; $('rMinV').textContent = String(v).replace('.', ',') + ' м'; $('rMinD').textContent = DESC.rMin(v);
   const perHa = 2 / Math.sqrt(3) * 10000 / v ** 2;
   $('estimate').textContent = `≈ ${(Math.round(perHa/10)*10).toLocaleString('uk')} дерев/га`;
 }
