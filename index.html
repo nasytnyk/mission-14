@@ -316,7 +316,7 @@ async function loadPlots(){
   drawPlots(); stats();
 }
 async function openPlot(id){
-  plotId = id || null; $('plotSel').value = plotId || '';
+  plotId = id || null; $('plotSel').value = plotId || ''; renderMode();
   const pp = plots.find(x => x.id === plotId);
   history.replaceState(null, '', BASE + (pp ? encodeURIComponent(pp.name) : '') + location.hash);
   trees = []; drawTrees(); refreshNav();
