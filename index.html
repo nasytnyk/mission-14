@@ -183,10 +183,10 @@ function startTreeDrag(e, t, m){
   const ring = L.circle([t.olat, t.olng], { radius:maxShift, color:'#fff', weight:1, dashArray:'3 3', fill:false, interactive:false }).addTo(map);
   treeDrag = { t, m, ring, maxShift, P: projector([t.olat, t.olng]) };
 }
-map.on('mousemove', e => {
+document.addEventListener('mousemove', ev => {   // на рівні документа: над міткою карта не отримує mousemove
   if (!treeDrag) return;
-  const { t, m, maxShift, P } = treeDrag;
-  let [x, y] = P.to([e.latlng.lat, e.latlng.lng]); const d = Math.hypot(x, y);
+  const { t, m, maxShift, P } = treeDrag, ll = map.mouseEventToLatLng(ev);
+  let [x, y] = P.to([ll.lat, ll.lng]); const d = Math.hypot(x, y);
   if (d > maxShift) { x *= maxShift/d; y *= maxShift/d; }
   [t.lat, t.lng] = P.from([x, y]); m.setLatLng([t.lat, t.lng]);
 });
