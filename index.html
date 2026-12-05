@@ -419,7 +419,7 @@ async function openPlot(id, keepView){
   if (channel) { sb.removeChannel(channel); channel = null; }
   plotId = id || null; $('plotSel').value = plotId || ''; renderMode();
   history.replaceState(null, '', plotUrl(plotId));
-  if (!plotId) { boundary = null; trees = []; load(); msg(editKey ? 'Локальна чернетка: малюйте й публікуйте.' : ''); return; }
+  if (!plotId) { boundary = null; trees = []; load(); if (editKey) msg('Локальна чернетка: малюйте й публікуйте.'); return; }
   msg('Завантажую…');
   const { data:p, error:e1 } = await sb.from('plots').select('*').eq('id', plotId).single();
   if (e1) { msg('Помилка: '+e1.message); return; }
