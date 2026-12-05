@@ -1,14 +1,19 @@
--- Mission 14 — схема бази. Виконати один раз у Supabase → SQL Editor → New query → Run.
+-- Mission 14 — схема бази (v2: без користувачів, режим редагування за ключем).
+-- Виконати в Supabase → SQL Editor → New query → Run.
+-- УВАГА: видаляє і створює таблиці заново (усі ділянки й дерева буде стерто).
+-- В кінці покаже НОВИЙ КЛЮЧ РЕДАГУВАННЯ — збережіть його, він показується один раз.
 
-create table if not exists public.plots (
+drop table if exists public.trees;
+drop table if exists public.plots;
+
+create table public.plots (
   id          uuid primary key default gen_random_uuid(),
   name        text not null,
   boundary    jsonb not null,               -- [[lat,lng], ...]
-  created_by  uuid not null default auth.uid() references auth.users(id),
   created_at  timestamptz not null default now()
 );
 
-create table if not exists public.trees (
+create table public.trees (
   plot_id      uuid not null references public.plots(id) on delete cascade,
   num          int  not null,               -- номер дерева на ділянці
   lat          double precision not null,
@@ -17,32 +22,51 @@ create table if not exists public.trees (
   planted_at   timestamptz,
   planted_lat  double precision,
   planted_lng  double precision,
-  planted_by   uuid references auth.users(id),
   primary key (plot_id, num)
 );
+
+-- Хеш ключа редагування. Схема private не доступна через API.
+create schema if not exists private;
+create table if not exists private.settings (edit_key_hash text not null);
+revoke all on schema private from anon, authenticated;
+
+-- true, якщо запит прийшов із правильним заголовком x-edit-key
+create or replace function public.is_editor() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from private.settings
+    where edit_key_hash = encode(extensions.digest(
+      coalesce(current_setting('request.headers', true)::json->>'x-edit-key', ''), 'sha256'), 'hex'));
+$$;
+
+-- Для кнопки «Редагувати»: перевірити ключ, нічого не змінюючи
+create or replace function public.check_edit_key(k text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from private.settings
+    where edit_key_hash = encode(extensions.digest(k, 'sha256'), 'hex'));
+$$;
 
 alter table public.plots enable row level security;
 alter table public.trees enable row level security;
 
--- Читати можуть усі (карта публічна)
-create policy "plots read"  on public.plots for select using (true);
-create policy "trees read"  on public.trees for select using (true);
+-- Читати можуть усі
+create policy "read"  on public.plots for select using (true);
+create policy "read"  on public.trees for select using (true);
+-- Писати — лише з ключем
+create policy "edit"  on public.plots for all using (public.is_editor()) with check (public.is_editor());
+create policy "edit"  on public.trees for all using (public.is_editor()) with check (public.is_editor());
 
--- Ділянки створює/змінює/видаляє лише автор
-create policy "plots insert" on public.plots for insert to authenticated with check (created_by = auth.uid());
-create policy "plots update" on public.plots for update to authenticated using (created_by = auth.uid());
-create policy "plots delete" on public.plots for delete to authenticated using (created_by = auth.uid());
-
--- Дерева додає/видаляє лише автор ділянки
-create policy "trees insert" on public.trees for insert to authenticated
-  with check (exists (select 1 from public.plots p where p.id = plot_id and p.created_by = auth.uid()));
-create policy "trees delete" on public.trees for delete to authenticated
-  using (exists (select 1 from public.plots p where p.id = plot_id and p.created_by = auth.uid()));
-
--- Позначати посадку може будь-який залогінений, але тільки поля посадки
-create policy "trees plant" on public.trees for update to authenticated using (true) with check (true);
-revoke update on public.trees from authenticated, anon;
-grant update (status, planted_at, planted_lat, planted_lng, planted_by) on public.trees to authenticated;
+-- Доступ ролей до таблиць (рядки однаково фільтрує RLS вище)
+grant usage on schema public to anon;
+grant select, insert, update, delete on public.plots, public.trees to anon;
+grant execute on function public.is_editor(), public.check_edit_key(text) to anon;
 
 -- Живе оновлення статусів між телефонами
 alter publication supabase_realtime add table public.trees;
+
+-- Згенерувати ключ редагування (старі ключі видаляються)
+delete from private.settings;
+with k as (select translate(encode(extensions.gen_random_bytes(18), 'base64'), '+/', '-_') as key),
+     ins as (insert into private.settings (edit_key_hash)
+             select encode(extensions.digest(key, 'sha256'), 'hex') from k)
+select key as "НОВИЙ КЛЮЧ РЕДАГУВАННЯ — збережіть у менеджер паролів" from k;

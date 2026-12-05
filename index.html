@@ -28,6 +28,7 @@
   #nav { font-size:15px; }
   #nav b { font-size:22px; }
   .collapsed .body { display:none; }
+  body:not(.editing) .editOnly { display:none !important; }
   .tnum { background:none; border:none; color:#fff; font:bold 11px system-ui; text-shadow:0 0 3px #000,0 0 3px #000; text-align:center; }
   .me { width:16px; height:16px; border-radius:50%; background:#1a73e8; border:3px solid #fff; box-shadow:0 0 6px rgba(0,0,0,.5); box-sizing:border-box; }
 </style>
@@ -38,14 +39,12 @@
   <h1>🌳 Mission 14 <button id="collapse">–</button></h1>
   <div class="body">
     <div id="cloud" style="border-bottom:1px solid #ddd;padding-bottom:6px;margin-bottom:8px">
-      <div id="authOut" class="row"><input id="email" type="email" placeholder="email" style="flex:1;font:inherit;padding:4px">
-        <button id="loginBtn">Увійти</button></div>
-      <div id="authIn" class="row" hidden><span class="stat" id="who"></span><button id="logoutBtn">Вийти</button></div>
-      <div class="row"><select id="plotSel" style="flex:1;font:inherit;padding:4px"><option value="">— локальна чернетка —</option></select>
-        <button id="reloadBtn" title="Оновити список">↻</button></div>
+      <div class="row"><select id="plotSel" style="flex:1;font:inherit;padding:4px"></select>
+        <button id="linkBtn" title="Скопіювати посилання на ділянку">🔗</button></div>
+      <div class="row"><button id="editBtn">🔒 Редагувати</button><span class="stat" id="modeLbl">Режим перегляду</span></div>
       <div class="stat" id="cloudMsg"></div>
     </div>
-    <div class="tabs"><button id="tabPlan" class="on">Планування</button><button id="tabPlant">Посадка</button></div>
+    <div class="tabs"><button id="tabPlan" class="on editOnly">Планування</button><button id="tabPlant">Посадка</button></div>
 
     <div id="planUI">
       <div class="row">
@@ -58,15 +57,15 @@
       <div class="row"><button class="pri" id="genBtn">🌱 Згенерувати дерева</button></div>
       <div class="row"><button id="exportBtn">⬇ Експорт GeoJSON</button>
         <button id="importBtn">⬆ Імпорт</button><input id="file" type="file" accept=".geojson,.json" hidden></div>
-      <div class="row"><button class="pri" id="uploadBtn">☁ Зберегти ділянку в хмару</button></div>
-      <div class="row"><button id="clearBtn">🗑 Очистити все</button></div>
+      <div class="row"><button class="pri" id="uploadBtn">☁ Опублікувати ділянку</button></div>
+      <div class="row"><button id="clearBtn">🗑 Очистити чернетку</button><button id="deletePlotBtn" hidden>🗑 Видалити ділянку з бази</button></div>
     </div>
 
     <div id="plantUI" hidden>
       <div class="row"><button class="pri" id="gpsBtn">📍 Увімкнути GPS</button></div>
       <div id="nav" class="stat">GPS вимкнено.</div>
-      <div class="row"><button class="pri" id="plantedBtn" disabled>✅ Посаджено найближче</button></div>
-      <div class="stat">Порада: тап по мітці перемикає статус «посаджено».</div>
+      <div class="row editOnly"><button class="pri" id="plantedBtn" disabled>✅ Посаджено найближче</button></div>
+      <div class="stat editOnly">Порада: тап по мітці перемикає статус «посаджено».</div>
     </div>
     <div class="stat" id="stats" style="margin-top:6px"></div>
   </div>
@@ -79,6 +78,8 @@ let boundary = null;   // [[lat,lng],...]
 let trees = [];        // {id, lat, lng, status, planted_at, planted_lat, planted_lng}
 let drawing = false, draft = [];
 let plotId = null;     // id хмарної ділянки, null = локальна чернетка
+let editKey = null;    // ключ редагування (null = режим перегляду)
+try { editKey = localStorage.getItem('mission14.editKey'); } catch(e){}
 
 // ---------- map ----------
 const map = L.map('map', { preferCanvas: true, maxZoom: 22 }).setView([49.0, 31.0], 6);
@@ -113,7 +114,7 @@ function drawTrees(){
   for (const t of trees){
     const m = L.circleMarker([t.lat,t.lng], treeStyle(t)).addTo(treeLayer);
     m.bindTooltip('№'+t.id);
-    m.on('click', () => { if (mode==='plant') togglePlanted(t); });
+    m.on('click', () => { if (mode==='plant' && editKey) togglePlanted(t); });
     treeMarkers.set(t.id, m);
   }
   drawLabels(); stats();
@@ -263,7 +264,8 @@ function poisson(pts, rMin, rVar, margin){
 
 // ---------- planning UI ----------
 const $ = id => document.getElementById(id);
-$('drawBtn').onclick = () => { drawing = true; draft = []; draftLayer.clearLayers(); $('finishBtn').disabled = false;
+const draftOnly = () => { if (plotId) { alert('Опубліковану ділянку не можна перемалювати. Виберіть «Локальна чернетка».'); return false; } return true; };
+$('drawBtn').onclick = () => { if (!draftOnly()) return; drawing = true; draft = []; draftLayer.clearLayers(); $('finishBtn').disabled = false;
   $('drawHint').textContent = 'Клікайте вершини ділянки. Потім «Завершити».'; map.getContainer().style.cursor='crosshair'; };
 map.on('click', e => {
   if (!drawing) return;
@@ -280,6 +282,7 @@ $('finishBtn').onclick = () => {
   drawBoundary(); drawTrees(); save();
 };
 $('genBtn').onclick = () => {
+  if (!draftOnly()) return;
   if (!boundary) { alert('Спершу намалюйте межу ділянки.'); return; }
   if (trees.some(t=>t.status==='planted') && !confirm('Є посаджені дерева. Перегенерувати все одно?')) return;
   const rMin = Math.max(0.5, +$('rMin').value), rVar = Math.max(0, +$('rVar').value), margin = Math.max(0, +$('margin').value);
@@ -359,42 +362,64 @@ function refreshNav(){ if (me) onPos({ coords:{ latitude:me[0], longitude:me[1],
 // ---------- cloud (Supabase) ----------
 const SB_URL = 'https://wqwwpynglhjngtbenwvk.supabase.co';
 const SB_KEY = 'sb_publishable_PXjkBTbJr1DivJPNCP_ZGQ_wySr2pnj';  // публічний ключ, захист — через RLS
-const sb = window.supabase?.createClient(SB_URL, SB_KEY);
-let user = null, plotOwner = null, channel = null;
+const mkClient = () => window.supabase?.createClient(SB_URL, SB_KEY, {
+  auth: { persistSession:false }, global: { headers: editKey ? { 'x-edit-key': editKey } : {} } });
+let sb = mkClient(), channel = null;
 const msg = s => { $('cloudMsg').textContent = s || ''; };
+const plotUrl = id => location.origin + location.pathname + (id ? '?plot=' + id : '');
 
 async function initCloud(){
+  renderMode();
   if (!sb) { msg('Хмара недоступна (немає мережі?). Працюю локально.'); return; }
-  sb.auth.onAuthStateChange((_e, s) => { user = s?.user || null; renderAuth(); });
-  user = (await sb.auth.getSession()).data.session?.user || null; renderAuth();
+  if (editKey && !(await sb.rpc('check_edit_key', { k: editKey })).data) setEditKey(null);
   await loadPlotList();
-  const want = new URLSearchParams(location.search).get('plot') || localStorage.getItem(STORE+'.plot');
-  if (want && [...$('plotSel').options].some(o => o.value===want)) { $('plotSel').value = want; await openPlot(want); }
+  const want = new URLSearchParams(location.search).get('plot');
+  const ids = [...$('plotSel').options].map(o => o.value);
+  if (want && ids.includes(want)) await openPlot(want);
+  else if (want) { msg('Ділянку з посилання не знайдено.'); await openPlot(''); }
+  else if (!editKey && ids.length > 1) await openPlot(ids[1]);   // гість: одразу найсвіжіша ділянка
+  else await openPlot('');
 }
-function renderAuth(){
-  $('authOut').hidden = !!user; $('authIn').hidden = !user;
-  $('who').textContent = user ? '👤 ' + user.email : '';
+function setEditKey(k){
+  editKey = k; try { k ? localStorage.setItem('mission14.editKey', k) : localStorage.removeItem('mission14.editKey'); } catch(e){}
+  if (channel) { sb.removeChannel(channel); channel = null; }
+  sb = mkClient(); renderMode();
+  if (plotId) openPlot(plotId, true);
 }
-$('loginBtn').onclick = async () => {
-  const email = $('email').value.trim(); if (!email) return;
-  const { error } = await sb.auth.signInWithOtp({ email, options:{ emailRedirectTo: location.origin + location.pathname } });
-  msg(error ? 'Помилка: '+error.message : 'Перевірте пошту — там посилання для входу.');
+function renderMode(){
+  document.body.classList.toggle('editing', !!editKey);
+  $('editBtn').textContent = editKey ? '🔓 Вийти з редагування' : '🔒 Редагувати';
+  $('modeLbl').textContent = editKey ? 'Режим редагування' : 'Режим перегляду';
+  $('deletePlotBtn').hidden = !plotId;
+  if (!editKey) setMode('plant');
+  const draftOpt = $('plotSel').querySelector('option[value=""]'); if (draftOpt) draftOpt.hidden = !editKey;
+}
+$('editBtn').onclick = async () => {
+  if (editKey) { setEditKey(null); return; }
+  const k = (prompt('Ключ редагування:') || '').trim(); if (!k) return;
+  const { data, error } = await sb.rpc('check_edit_key', { k });
+  if (error) { alert('Помилка: ' + error.message); return; }
+  if (!data) { alert('Невірний ключ.'); return; }
+  setEditKey(k);
 };
-$('logoutBtn').onclick = () => sb.auth.signOut();
-$('reloadBtn').onclick = () => loadPlotList();
+$('linkBtn').onclick = async () => {
+  if (!plotId) { alert('Відкрийте опубліковану ділянку.'); return; }
+  try { await navigator.clipboard.writeText(plotUrl(plotId)); msg('Посилання скопійовано ✔'); }
+  catch(e) { prompt('Посилання на ділянку:', plotUrl(plotId)); }
+};
 async function loadPlotList(){
   const { data, error } = await sb.from('plots').select('id,name,created_at').order('created_at', { ascending:false });
   if (error) { msg('Помилка: '+error.message); return; }
-  const cur = $('plotSel').value;
-  $('plotSel').innerHTML = '<option value="">— локальна чернетка —</option>' +
-    data.map(p => `<option value="${p.id}">${p.name.replace(/</g,'&lt;')}</option>`).join('');
-  $('plotSel').value = cur;
+  $('plotSel').innerHTML = '<option value="">✏️ Локальна чернетка</option>' +
+    data.map(p => `<option value="${p.id}">🌳 ${p.name.replace(/</g,'&lt;')}</option>`).join('');
+  $('plotSel').value = plotId || ''; renderMode();
 }
 $('plotSel').onchange = () => openPlot($('plotSel').value);
-async function openPlot(id){
+async function openPlot(id, keepView){
   if (channel) { sb.removeChannel(channel); channel = null; }
-  plotId = id || null; try { localStorage.setItem(STORE+'.plot', plotId || ''); } catch(e){}
-  if (!plotId) { boundary = null; trees = []; load(); msg('Локальна чернетка.'); return; }
+  plotId = id || null; $('plotSel').value = plotId || ''; renderMode();
+  history.replaceState(null, '', plotUrl(plotId));
+  if (!plotId) { boundary = null; trees = []; load(); msg(editKey ? 'Локальна чернетка: малюйте й публікуйте.' : ''); return; }
   msg('Завантажую…');
   const { data:p, error:e1 } = await sb.from('plots').select('*').eq('id', plotId).single();
   if (e1) { msg('Помилка: '+e1.message); return; }
@@ -404,11 +429,12 @@ async function openPlot(id){
     if (error) { msg('Помилка: '+error.message); return; }
     rows = rows.concat(data); if (data.length < 1000) break; from += 1000;
   }
-  boundary = p.boundary; plotOwner = p.created_by;
+  boundary = p.boundary;
   trees = rows.map(r => ({ id:r.num, lat:r.lat, lng:r.lng, status:r.status, planted_at:r.planted_at,
     planted_lat:r.planted_lat, planted_lng:r.planted_lng }));
-  drawBoundary(); drawTrees(); map.fitBounds(boundary, { maxZoom:19 });
-  msg(`Ділянка «${p.name}» з хмари.`);
+  drawBoundary(); drawTrees(); if (!keepView) map.fitBounds(boundary, { maxZoom:19 });
+  document.title = p.name + ' — Mission 14';
+  msg('');
   channel = sb.channel('trees-'+plotId)
     .on('postgres_changes', { event:'UPDATE', schema:'public', table:'trees', filter:'plot_id=eq.'+plotId }, ev => {
       const r = ev.new, t = trees.find(x => x.id===r.num); if (!t) return;
@@ -417,7 +443,8 @@ async function openPlot(id){
     }).subscribe();
 }
 $('uploadBtn').onclick = async () => {
-  if (!user) { alert('Спершу увійдіть (email угорі).'); return; }
+  if (!editKey) return;
+  if (plotId) { alert('Ця ділянка вже опублікована. Щоб створити нову, виберіть «Локальна чернетка».'); return; }
   if (!boundary || !trees.length) { alert('Потрібні межа і згенеровані дерева.'); return; }
   const name = prompt('Назва ділянки:', 'Ділянка ' + new Date().toISOString().slice(0,10)); if (!name) return;
   msg('Зберігаю…');
@@ -430,14 +457,20 @@ $('uploadBtn').onclick = async () => {
     if (e2) { msg('Помилка дерев: '+e2.message); return; }
     msg(`Зберігаю… ${Math.min(i+1000, rows.length)}/${rows.length}`);
   }
-  await loadPlotList(); $('plotSel').value = p.id; await openPlot(p.id);
-  msg(`Збережено ✔ Посилання: ${location.origin + location.pathname}?plot=${p.id}`);
+  try { localStorage.removeItem(STORE); } catch(e){}   // чернетка опублікована — очищаємо
+  await loadPlotList(); await openPlot(p.id);
+  msg('Опубліковано ✔ Посилання на ділянку — кнопка 🔗');
+};
+$('deletePlotBtn').onclick = async () => {
+  if (!plotId || !confirm('Видалити цю ділянку і всі її дерева з бази назавжди?')) return;
+  const { error } = await sb.from('plots').delete().eq('id', plotId);
+  if (error) { msg('Помилка: '+error.message); return; }
+  await openPlot(''); await loadPlotList(); msg('Ділянку видалено.');
 };
 async function syncTree(t){
-  if (!plotId || !sb) return;
-  if (!user) { msg('Увійдіть, щоб посадки зберігались у хмарі.'); return; }
+  if (!plotId || !sb || !editKey) return;
   const { error } = await sb.from('trees').update({ status:t.status, planted_at:t.planted_at||null,
-    planted_lat:t.planted_lat??null, planted_lng:t.planted_lng??null, planted_by: t.status==='planted' ? user.id : null })
+    planted_lat:t.planted_lat??null, planted_lng:t.planted_lng??null })
     .eq('plot_id', plotId).eq('num', t.id);
   msg(error ? 'Не збережено: '+error.message : '');
 }
